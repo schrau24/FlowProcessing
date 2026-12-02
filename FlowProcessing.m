@@ -263,6 +263,11 @@ classdef FlowProcessing < matlab.apps.AppBase
         flowDrag        = struct('start',[0 0],'last',[0 0],'moved',false,'cp',zeros(2,3));  % state of a mouse press on the flow-tab 3D view
         mapZoom         = 1;        % cumulative zoom factor shared by VisualizationPlot and MapPlot
         camDrag         = struct('key','','last',[0 0],'dirty',false,'t',[]);  % state of a drag-rotate on View3D / VisualizationPlot
+        % Pan (middle mouse button, or shift + left button): camera shift in camera
+        % coordinates [right up] in data units, kept across redraws that reset the camera
+        mapPan          = struct('vis',[0 0],'map',[0 0]);   % VisualizationPlot / MapPlot (Maps tab)
+        view3DPan       = [0 0];    % View3D (Loading tab)
+        panState        = struct('key','','axs',[],'last',[0 0],'t',[]);  % state of a pan drag
     end
 
     methods (Access = public)
@@ -463,6 +468,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             if any(app.rotAngles ~= 0)
                 app.rotateView3D([0 0], app.rotAngles);
             end
+
+            % keep the pan (the camera was reset by view() above)
+            app.applyCamPan(app.View3D, app.view3DPan);
         end
 
         % -----------------------------------------------------------------
@@ -497,6 +505,143 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.oriAxis_View3D = app.drawOriAxis(app.View3D);
             if newAng(1) ~= 0, app.rotateOriAxis(app.oriAxis_View3D, [1 0 0], newAng(1)); end
             if newAng(2) ~= 0, app.rotateOriAxis(app.oriAxis_View3D, [0 1 0], newAng(2)); end
+        end
+
+        % -----------------------------------------------------------------
+        % PAN: drag with the middle mouse button (or shift + left button) moves
+        % the scene with the mouse on the 3D views (Loading tab, Maps tab - both
+        % panels together - and Flow tab). The camera and its target are shifted
+        % together, so the rotation/zoom state is unchanged. Redraws that reset
+        % the camera re-apply the stored shift (applyCamPan).
+        % -----------------------------------------------------------------
+        function [axs, key] = viewAxesAtMouse(app)
+            % 3D axes (group) of the current tab that lie under the mouse pointer
+            axs = []; key = '';
+            sel = app.TabGroup.SelectedTab;
+            if sel == app.FlowandPulseWaveVelocityTab
+                if ~isempty(app.flowPulsatile_vol), axs = app.View3D_2; key = 'Flow'; end
+            elseif strcmp(sel.Title, 'Loading and Preprocessing')
+                axs = app.View3D; key = 'View3D';
+            elseif strcmp(sel.Title, 'Maps')
+                axs = [app.VisualizationPlot, app.MapPlot]; key = 'Maps';
+                if strcmp(app.VisOptionsDropDown.Value,'None'), axs = app.MapPlot; end
+            end
+            if isempty(axs), return, end
+            cp = app.FlowProcessingUIFigure.CurrentPoint;
+            over = false;
+            for k = 1:numel(axs)
+                pos = getpixelposition(axs(k), true);
+                if cp(1) >= pos(1) && cp(1) <= pos(1)+pos(3) && cp(2) >= pos(2) && cp(2) <= pos(2)+pos(4)
+                    over = true; break
+                end
+            end
+            if ~over, axs = []; key = ''; end
+        end
+
+        function started = panPress(app)
+            started = false;
+            if app.isAnimating, return, end
+            [axs, key] = app.viewAxesAtMouse();
+            if isempty(axs), return, end
+            fig = app.FlowProcessingUIFigure;
+            app.panState = struct('key',key,'axs',axs,'last',fig.CurrentPoint,'t',tic);
+            fig.WindowButtonMotionFcn = @(~,~) panMove(app);
+            fig.WindowButtonUpFcn     = @(~,~) panRelease(app);
+            started = true;
+        end
+
+        function panMove(app)
+            if toc(app.panState.t) < 0.02, return, end      % throttle
+            app.panState.t = tic;
+            fig = app.FlowProcessingUIFigure;
+            cp  = fig.CurrentPoint;
+            d   = cp - app.panState.last;
+            app.panState.last = cp;
+            if all(d == 0), return, end
+            axs = app.panState.axs;
+            for k = 1:numel(axs)
+                dc = app.panCamera(axs(k), d(1), d(2));      % [right up] shift of this axes
+                switch app.panState.key
+                    case 'View3D'
+                        app.view3DPan = app.view3DPan + dc;
+                    case 'Maps'
+                        if isequal(axs(k), app.VisualizationPlot)
+                            app.mapPan.vis = app.mapPan.vis + dc;
+                        else
+                            app.mapPan.map = app.mapPan.map + dc;
+                        end
+                    case 'Flow'
+                        app.flowViewUserSet = true;          % keep the camera across redraws
+                end
+            end
+        end
+
+        function panRelease(app)
+            fig = app.FlowProcessingUIFigure;
+            fig.WindowButtonMotionFcn = '';
+            fig.WindowButtonUpFcn     = '';
+        end
+
+        function dc = panCamera(~, ax, dxPix, dyPix)
+            % Move camera + target so the scene follows the mouse (pixels).
+            % Returns the shift in camera coordinates [right up] (data units).
+            dc  = [0 0];
+            pos = ax.CameraPosition;  tgt = ax.CameraTarget;  up = ax.CameraUpVector;
+            v = tgt - pos;  dist = norm(v);
+            if dist == 0, return, end
+            v = v/dist;
+            r = cross(v, up);  nr = norm(r);
+            if nr == 0, return, end
+            r = r/nr;  u = cross(r, v);
+            px = getpixelposition(ax, true);
+            s  = 2*dist*tand(ax.CameraViewAngle/2) / max(min(px(3:4)), 1);   % data units per pixel
+            dc = -s*[dxPix dyPix];
+            delta = dc(1)*r + dc(2)*u;
+            ax.CameraUpVector = up;     % set first: it must not be recomputed while position/target are set one by one
+            ax.CameraPosition = pos + delta;
+            ax.CameraTarget   = tgt + delta;
+            pw = getappdata(ax,'panWorld');
+            if isempty(pw), pw = [0 0 0]; end
+            setappdata(ax,'panWorld',  pw + delta);
+            setappdata(ax,'panTarget', ax.CameraTarget);
+        end
+
+        function applyCamPan(~, ax, c)
+            % Re-apply a stored pan [right up] after the camera was reset.
+            % No-op when the camera is still in the panned state.
+            if all(c == 0), return, end
+            st = getappdata(ax,'panTarget');
+            if ~isempty(st) && norm(ax.CameraTarget - st) <= 1e-6*(1+norm(st)), return, end
+            pos = ax.CameraPosition;  tgt = ax.CameraTarget;  up = ax.CameraUpVector;
+            v = tgt - pos;  dist = norm(v);
+            if dist == 0, return, end
+            v = v/dist;
+            r = cross(v, up);  nr = norm(r);
+            if nr == 0, return, end
+            r = r/nr;  u = cross(r, v);
+            delta = c(1)*r + c(2)*u;
+            ax.CameraUpVector = up;
+            ax.CameraPosition = pos + delta;
+            ax.CameraTarget   = tgt + delta;
+            setappdata(ax,'panWorld',  delta);
+            setappdata(ax,'panTarget', ax.CameraTarget);
+        end
+
+        function removeCamPan(~, ax)
+            % Undo the pan that is currently applied to the camera (if any)
+            st = getappdata(ax,'panTarget');
+            if isempty(st), return, end
+            if norm(ax.CameraTarget - st) <= 1e-6*(1+norm(st))
+                pw = getappdata(ax,'panWorld');
+                if ~isempty(pw)
+                    up = ax.CameraUpVector;
+                    ax.CameraUpVector = up;
+                    ax.CameraPosition = ax.CameraPosition - pw;
+                    ax.CameraTarget   = ax.CameraTarget   - pw;
+                end
+            end
+            setappdata(ax,'panTarget',[]);
+            setappdata(ax,'panWorld',[]);
         end
 
         % -----------------------------------------------------------------
@@ -555,6 +700,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                     view(ax, [0 0 1]);
                     camorbit(ax, a(2), a(1), [1 1 0]);
                     camroll(ax, a(3));
+                    app.applyCamPan(ax, app.mapPan.vis);      % pan is anchored to the screen
                     app.camDrag.dirty = true;
             end
         end
@@ -875,6 +1021,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 return
             end
             fig = app.FlowProcessingUIFigure;
+            if strcmp(fig.SelectionType, 'extend'), return, end      % middle button = pan (handled in WindowButtonDown)
             app.flowDrag = struct('start',fig.CurrentPoint,'last',fig.CurrentPoint,'moved',false, ...
                 'cp',app.View3D_2.CurrentPoint);
             fig.WindowButtonMotionFcn = @(~,~) flowViewDrag(app);
@@ -1375,6 +1522,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                             daspect(app.VisualizationPlot, [1 1 1]);
                             camorbit(app.VisualizationPlot, app.rotAngles2(2), app.rotAngles2(1), [1 1 0])
                             camroll(app.VisualizationPlot, app.rotAngles2(3));
+                            app.applyCamPan(app.VisualizationPlot, app.mapPan.vis);
                         end
                     end
 
@@ -2286,15 +2434,18 @@ classdef FlowProcessing < matlab.apps.AppBase
         end
 
         function applyMapZoom(app)
-            % Re-apply the shared zoom factor to both Maps-tab axes (redraws can reset the view angle)
-            if app.mapZoom == 1, return, end
+            % Re-apply the shared zoom factor and the pan to both Maps-tab axes (redraws can reset the camera)
+            if app.mapZoom == 1 && all(app.mapPan.vis == 0) && all(app.mapPan.map == 0), return, end
             axs = [app.VisualizationPlot, app.MapPlot];
+            pans = {app.mapPan.vis, app.mapPan.map};
             for k = 1:numel(axs)
+                app.removeCamPan(axs(k));       % the auto view angle must be computed for the un-panned camera
                 axs(k).CameraViewAngleMode = 'auto';
             end
             drawnow;                            % let the auto view angle settle
             for k = 1:numel(axs)
                 camzoom(axs(k), app.mapZoom);
+                app.applyCamPan(axs(k), pans{k});
             end
         end
 
@@ -4190,6 +4341,8 @@ classdef FlowProcessing < matlab.apps.AppBase
         function ResetRotationButtonPushed(app, ~)
             % update rotate angles
             app.rotAngles = [0 0];
+            app.view3DPan = [0 0];
+            app.removeCamPan(app.View3D);
             app.View3D.CameraViewAngleMode = 'auto';    % reset zoom too
             View3DSegmentation(app);
         end
@@ -5497,6 +5650,9 @@ classdef FlowProcessing < matlab.apps.AppBase
         function ResetRotation_2ButtonPushed(app, ~)
             % update rotate angles (and reset zoom)
             app.mapZoom = 1;
+            app.mapPan = struct('vis',[0 0],'map',[0 0]);
+            app.removeCamPan(app.VisualizationPlot);
+            app.removeCamPan(app.MapPlot);
             app.VisualizationPlot.CameraViewAngleMode = 'auto';
             app.MapPlot.CameraViewAngleMode = 'auto';
             app.rotAngles2 = [0 0 0];
@@ -5698,6 +5854,10 @@ classdef FlowProcessing < matlab.apps.AppBase
 
         % Window button down function: FlowProcessingUIFigure
         function FlowProcessingUIFigureWindowButtonDown(app, event)
+            % pan (middle button / shift + left) on the 3D views, then drag-rotate
+            if strcmp(app.FlowProcessingUIFigure.SelectionType, 'extend') && app.panPress()
+                return
+            end
             % drag-rotate on the 3D views (Loading tab / Maps tab)
             if app.camAxesPress(event.Source.CurrentObject)
                 return
@@ -5908,13 +6068,13 @@ classdef FlowProcessing < matlab.apps.AppBase
                     app.VisOptionsApp.maxQuiverEditField.Visible = 'on';
                 case 'Streamlines'
                     app.VisOptionsApp.cutoffvaluesLabel.Text = 'min velocity';
-                    app.VisOptionsApp.toXEditFieldLabel.Position = [73 180+162 40 22];
+                    app.VisOptionsApp.toXEditFieldLabel.Position = [78 180+162+22 35 22];
                     app.VisOptionsApp.toXEditFieldLabel.Text = 'cm/s';
                     app.VisOptionsApp.maxQuiverEditField.Enable = 'off';
                     app.VisOptionsApp.maxQuiverEditField.Visible = 'off';
                 case 'Pathlines'
                     app.VisOptionsApp.cutoffvaluesLabel.Text = 'min velocity';
-                    app.VisOptionsApp.toXEditFieldLabel.Position = [73 180+162 40 22];
+                    app.VisOptionsApp.toXEditFieldLabel.Position = [78 180+162+22 35 22];
                     app.VisOptionsApp.toXEditFieldLabel.Text = 'cm/s';
                     app.VisOptionsApp.maxQuiverEditField.Enable = 'off';
                     app.VisOptionsApp.maxQuiverEditField.Visible = 'off';
@@ -6388,7 +6548,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.ResetRotation.IconAlignment = 'center';
             app.ResetRotation.FontName = 'SansSerif';
             app.ResetRotation.FontSize = 16;
-            app.ResetRotation.Tooltip = {'Reset view (rotation and zoom)'; 'drag the 3D view to rotate, scroll to zoom'; 'shortcut ''r'''};
+            app.ResetRotation.Tooltip = {'Reset view (rotation and zoom)'; 'drag the 3D view to rotate, scroll to zoom, middle-button drag to pan'; 'shortcut ''r'''};
             app.ResetRotation.Position = [9 672 100 28];
             app.ResetRotation.Text = 'Reset view';
 
@@ -6966,7 +7126,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.ResetRotation_2.IconAlignment = 'center';
             app.ResetRotation_2.FontName = 'SansSerif';
             app.ResetRotation_2.FontSize = 16;
-            app.ResetRotation_2.Tooltip = {'Reset view (rotation and zoom)'; 'drag the 3D view to rotate, scroll to zoom'; 'shortcut ''r'''};
+            app.ResetRotation_2.Tooltip = {'Reset view (rotation and zoom)'; 'drag the 3D view to rotate, scroll to zoom, middle-button drag to pan'; 'shortcut ''r'''};
             app.ResetRotation_2.Position = [1126 11 100 28];
             app.ResetRotation_2.Text = 'Reset view';
 
@@ -7114,7 +7274,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.ResetFlowRotationButton.ButtonPushedFcn = createCallbackFcn(app, @ResetFlowRotationButtonPushed, true);
             app.ResetFlowRotationButton.FontName = 'SansSerif';
             app.ResetFlowRotationButton.FontSize = 12;
-            app.ResetFlowRotationButton.Tooltip = {'Reset view (rotation and zoom)'; 'drag the 3D view to rotate, scroll to zoom'; 'shortcut ''r'''};
+            app.ResetFlowRotationButton.Tooltip = {'Reset view (rotation and zoom)'; 'drag the 3D view to rotate, scroll to zoom, middle-button drag to pan'; 'shortcut ''r'''};
             app.ResetFlowRotationButton.Position = [2 5 92 28];
             app.ResetFlowRotationButton.Text = 'Reset view';
 

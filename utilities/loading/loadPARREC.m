@@ -105,13 +105,24 @@ if delayedReconFlag
         case 1
             ori.label = 'axial';
             angulations = [angulations(3) angulations(1) angulations(2)]; % rl, ap, fh
-            if strcmp('AP',phasedir)
-                ori.vxlabel = 'R-L';
-                ori.vylabel = 'A-P';
-                tmp = vx; vx = vy; vy = tmp; clear tmp;
-            else    % phasedir == 'RL'
+            % in-plane axes of the array (vx = dim 1 = rows, vy = dim 2 = columns):
+            % which anatomical direction the rows run along is taken from the
+            % FOV / matrix size, not assumed
+            rowsAP = parrecRowsAreAP(h3);
+            if rowsAP
                 ori.vxlabel = 'A-P';
                 ori.vylabel = 'R-L';
+            else
+                ori.vxlabel = 'R-L';
+                ori.vylabel = 'A-P';
+            end
+            % velocity file 1 encodes the readout direction (RL if the phase
+            % direction is AP, else AP), file 2 the phase direction. vx has to
+            % hold the component along the rows, vy the one along the columns.
+            if strcmp('AP',phasedir) == rowsAP
+                tmp = vx; vx = vy; vy = tmp; clear tmp;
+            end
+            if strcmp('RL',phasedir)
                 angulations = [angulations(2) angulations(1) angulations(3)]; % ap, rl, fh
             end
             ori.vzlabel = 'F-H';
@@ -156,13 +167,24 @@ else
         case 1
             ori.label = 'axial';
             angulations = [angulations(3) angulations(1) angulations(2)]; % rl, ap, fh
-            if strcmp('AP',phasedir)
-                ori.vxlabel = 'R-L';
-                ori.vylabel = 'A-P';
-                tmp = vx; vx = vy; vy = tmp; clear tmp;
-            else    % phasedir == 'RL'
+            % in-plane axes of the array (vx = dim 1 = rows, vy = dim 2 = columns):
+            % which anatomical direction the rows run along is taken from the
+            % FOV / matrix size, not assumed
+            rowsAP = parrecRowsAreAP(h3);
+            if rowsAP
                 ori.vxlabel = 'A-P';
                 ori.vylabel = 'R-L';
+            else
+                ori.vxlabel = 'R-L';
+                ori.vylabel = 'A-P';
+            end
+            % velocity file 1 encodes the readout direction (RL if the phase
+            % direction is AP, else AP), file 2 the phase direction. vx has to
+            % hold the component along the rows, vy the one along the columns.
+            if strcmp('AP',phasedir) == rowsAP
+                tmp = vx; vx = vy; vy = tmp; clear tmp;
+            end
+            if strcmp('RL',phasedir)
                 angulations = [angulations(2) angulations(1) angulations(3)]; % ap, rl, fh
             end
             ori.vzlabel = 'F-H';
@@ -246,3 +268,19 @@ MAG = MAG./max(MAG(:));
 
 disp('Load Data finished');
 return
+
+%% ------------------------------------------------------------------------
+function rowsAP = parrecRowsAreAP(h)
+% Axial scans: do the image rows (array dim 1) run along A-P (and the columns
+% along R-L), or the other way round? Decided from the physical size of the
+% matrix compared with the FOV (ap, fh, rl) in the par header.
+rowExt = h.nrows * h.pixdim(2);          % extent of the rows direction (mm)
+colExt = h.ncols * h.pixdim(1);          % extent of the columns direction (mm)
+fovAP  = h.fov(1);  fovRL = h.fov(3);
+dAP = abs(rowExt - fovAP) + abs(colExt - fovRL);   % mismatch if rows = AP
+dRL = abs(rowExt - fovRL) + abs(colExt - fovAP);   % mismatch if rows = RL
+if abs(dAP - dRL) < 0.05 * max(fovAP, fovRL)
+    rowsAP = true;                       % (nearly) square FOV: keep the usual layout
+else
+    rowsAP = dAP < dRL;
+end

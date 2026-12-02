@@ -181,7 +181,7 @@ Both panels follow the same time frame, which is controlled with the time frame 
 | mean velocity | cm/s | projected through the current slice orientation | ROI, volume |
 | kinetic energy | µJ | projected through the current slice orientation | ROI, volume |
 | energy loss | mW | projected through the current slice orientation | ROI, volume |
-| vorticity | as labeled in the output plots | projected through the current slice orientation | ROI, volume |
+| vorticity | rad | projected through the current slice orientation | ROI, volume |
 
 For every map the time behavior can be chosen with the `MapTime` dropdown: 'time-resolved' (follows the current time frame), 'time-averaged' or 'peak'. Quantitative results over the cardiac cycle are obtained with [Map ROI analysis](#map-roi-analysis) and [Map volume analysis](#map-volume-analysis), and are written to spreadsheets in a `map_results` folder.
 
@@ -192,13 +192,14 @@ All 3D viewers in the tool (Loading tab, Maps tab and Flow and Pulse Wave Veloci
 |---|---|
 | click and drag in the viewer | rotate the 3D view |
 | scroll wheel | zoom in/out |
-| `Reset view` button, or `r` key | return to the default view (rotation and zoom) |
+| middle mouse button drag (or `shift` + left button drag) | pan (move) the 3D view |
+| `Reset view` button, or `r` key | return to the default view (rotation, zoom and pan) |
 | `Axial`, `Sagittal`, `Coronal` buttons (Maps tab) | show the map in the chosen standard orientation |
 | left/right arrow keys (Maps tab) | previous/next time frame |
 | up/down arrow keys (Maps tab, slice-wise vectors) | previous/next slice |
 | space bar (Maps tab) | start/stop [playback](#playback) |
 
-Zoom on the Maps tab is shared by the two panels, so both stay at the same scale.
+Zoom and pan on the Maps tab are shared by the two panels, so both stay aligned and at the same scale.
 
 <img src="viewer_interaction.png?raw=true" width="600px">
 
@@ -295,7 +296,7 @@ Then click `Check centerline, calculate flow`. At each centerline point, an orth
 Resulting flow waveforms and values are shown for each centerline point. Subsets of points can be selected and shown using the PWV Points input and `Examine flow waveforms` button.
 
 ### Inspecting a centerline point  <a name="flow-click"></a>
-The 3D view of the vessel on this tab uses the same mouse controls as the other viewers (drag to rotate, scroll to zoom, `Reset view` button or `r` key). To inspect a single location, click (without dragging) on the vessel centerline: the nearest centerline point is marked in the 3D view and its waveform is drawn as a thick black line over the other waveforms. The point number is also printed in the Matlab command window, which makes it easy to find the point number of a location of interest when choosing the PWV Points.
+The 3D view of the vessel on this tab uses the same mouse controls as the other viewers (drag to rotate, scroll to zoom, middle-button drag to pan, `Reset view` button or `r` key). To inspect a single location, click (without dragging) on the vessel centerline: the nearest centerline point is marked in the 3D view and its waveform is drawn as a thick black line over the other waveforms. The point number is also printed in the Matlab command window, which makes it easy to find the point number of a location of interest when choosing the PWV Points.
 
 <img src="flow_click.png?raw=true" width="600px">
 

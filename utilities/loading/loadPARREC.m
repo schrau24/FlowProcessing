@@ -3,7 +3,6 @@ function [nframes, res, fov, pixdim, timeres, v, MAG, magWeightVel, angio, vMean
 % Get and load input directory
 
 fBase = filename(1:end-5);
-
 warning('off','all');
 % find all reconstructions in the same folder
 files = dir([directory, fBase, '*.par']);

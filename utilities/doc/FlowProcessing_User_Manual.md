@@ -30,7 +30,7 @@ This software builds from previous work, and the use of this tool should be asso
       2. [Divergence Free](#divergence-free)
    5. [Processing](#processing)
       1. [Maps](#maps)
-      2. [Pulse Wave Velocity](#pulse-wave-velocity)
+      2. [Flow](#flow)
 4. [Velocity Unwrapping tab](#velocity-unwrapping-tab)
 5. [Maps tab](#maps-tab)
       1. [What can be visualized and quantified](#overview)
@@ -104,7 +104,7 @@ Within Matlab, navigate to the folder containing FlowProcessing.m. Type this int
 ### Load Data  <a name="load-data"></a>
 <img src="img2.png?raw=true" width="450px">
 
-Click `Load 4D Flow Data` \
+Click `Load 4D flow Data` \
 You will be prompted: first to select the file type to load, and second to select either the file (Philips - one of the reconstructed .rec files, mrStruct files) or folder (Philips dicom, Siemens dicom).
 
 After loading completion, the tool 4D flow acquisition image information is displayed, as well as axial, coronal, and sagittal maximum intensity projections using a calculated angiographic image. An automated thresh-holding of the angiogram is used to display a 3D isosurface within the field of view. The 3D view can be rotated by dragging with the mouse, zoomed with the scroll wheel, and reset with the `Reset view` button (or the `r` key); see [Navigating the 3D viewers](#viewer-navigation):
@@ -126,7 +126,7 @@ An external 3D viewer, [imtool3d](https://github.com/tanguyduval/imtool3D_td), l
 <img src="img5.png?raw=true" width="600px">
 
 ### Crop Data  <a name="crop-data"></a>
-Cropping of data to include only the vessels of interest is recommended and can be performed using the individual `Crop button` above each MIP.
+Cropping of data to include only the vessels of interest is recommended and can be performed using the individual `Crop` button above each MIP.
 #### Auto-crop
 Once a segmentation has been loaded (`Load Segmentation`) or updated with the `Manual segmentation update` button, an `Auto-crop Data` button appears. It crops all data to the bounding box of the segmentation, with a border of 1 voxel on every side, and then disables the other crop buttons (the same as pressing `Finished Cropping`). Time frames chosen in 'frames to use' are applied at the same time. If you wish to crop by hand instead, use the `Crop button`s and `Finished Cropping` before using the auto-crop.
 #### Optional cropping in time
@@ -154,8 +154,8 @@ Clicking the `Maps` button opens the [Maps tab](#maps-tab), and generates an ini
 
 <img src="img6.png?raw=true" width="600px">
 
-#### Pulse Wave Velocity <a name="pulse-wave-velocity"></a>
-Clicking the `Pulse Wave Velocity` button opens the [Flow and Pulse Wave Velocity tab](#flow-and-pulse-wave-velocity-tab). The current segmentation is used to extract centerlines for all vascular branches. The initial view shows these branches in 3D with their corresponding branch numbers:
+#### Flow <a name="flow"></a>
+Clicking the `Flow` button (extract centerlines, calculate flows) opens the [Flow and Pulse Wave Velocity tab](#flow-and-pulse-wave-velocity-tab). The current segmentation is used to extract centerlines for all vascular branches. The initial view shows these branches in 3D with their corresponding branch numbers:
 
 <img src="img7.png?raw=true" width="150px">
 

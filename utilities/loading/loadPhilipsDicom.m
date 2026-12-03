@@ -124,8 +124,6 @@ for ii = 1:4
     if isMag
         MAG = img_out;
         MAG = MAG/max(abs(MAG(:)));
-        % flip z direction
-        %         MAG = flip(MAG,3);
     else            % '\P\ or 'PHASE'
         vCount = vCount+1; vDir = [];
         % velocity info
@@ -136,7 +134,7 @@ for ii = 1:4
             dcmorient = IOP;
             rowDir = dirs{find(abs(dcmorient(1:3)) > 0.6)};
             colDir = dirs{find(abs(dcmorient(4:6)) > 0.6)};
-            if strcmp(rowDir,'ap') & strcmp(colDir,'rl')
+            if strcmp(rowDir,'ap') && strcmp(colDir,'rl')
                 tmpOri = 'Tra';
             elseif strcmp(rowDir,'rl') && strcmp(colDir,'fh')
                 tmpOri = 'Cor';
@@ -181,19 +179,64 @@ for ii = 1:4
                 tmpOri = 'Tra';
             end
             VENC = abs(info.RescaleIntercept)*10;              % venc, in mm/s
+
+            % Velocity encoding direction of this series from the header
+            % (patient axes: x = RL, y = AP, z = FH), so the assignment does not
+            % depend on the order of the phase folders. Not every dicom reader
+            % names the standard tag, so the Philips private 'PC Velocity'
+            % (2001,101A) and the protocol name ('..._P_RL', 'P_AP', 'P_FH') are
+            % used as well.
+            vecV = [];
+            if isfield(info,'VelocityEncodingDirection') && numel(info.VelocityEncodingDirection) == 3
+                vecV = double(info.VelocityEncodingDirection(:))';
+            elseif isfield(info,'Private_2001_101a') && isnumeric(info.Private_2001_101a) && numel(info.Private_2001_101a) == 3
+                vecV = double(info.Private_2001_101a(:))';
+            elseif isfield(info,'ProtocolName')
+                tok = regexp(info.ProtocolName,'P_(RL|AP|FH)','tokens','once');
+                if ~isempty(tok), vecV = double(strcmp(tok{1},{'RL','AP','FH'})); end
+            end
+            if ~isempty(vecV) && max(abs(vecV)) > 0
+                vecV = vecV/max(abs(vecV));
+                if nnz(abs(vecV) > 0.6) == 1
+                switch tmpOri
+                    case 'Tra'
+                        dirs = {'rl','ap','through'};
+                    case 'Cor'
+                        dirs = {'rl','through','fh'};
+                    case 'Sag'
+                        dirs = {'through','ap','fh'};
+                end
+                    vDir = dirs{find(abs(vecV) > 0.6, 1)};
+                end
+            end
         end
 
         switch tmpOri
             case 'Tra'
-                switch vCount
-                    case 'through'
+                if isempty(vDir)        % no header information: assume the order of the phase folders (RL, AP, FH)
+                    dirsTra = {'rl','ap','through'};
+                    vDir = dirsTra{vCount};
+                end
+                % dim 1 of the volume runs along the column direction of the
+                % image (colDir), dim 2 along the row direction (rowDir)
+                if strcmp(vDir,'through')
                         vz = img_out*10;
-                    case 'rl'
+                elseif strcmp(vDir,colDir)
+                    vx = img_out*10;
+                elseif strcmp(vDir,rowDir)
                         vy = img_out*10;
-                    case 'ap'
-                        vx = img_out*10;
                 end
             case 'Cor'
+                if ~isempty(vDir)       % direction known from the header
+                    switch vDir
+                        case 'through'  % through-plane, anterior-posterior
+                            vz = img_out*10;
+                        case 'rl'       % right-left
+                            vy = img_out*10;
+                        case 'fh'       % foot-head
+                            vx = img_out*10;
+                    end
+                else                    % fall back on the order of the phase folders (RL, FH, AP)
                 switch vCount
                     case 3  % through-plane, anterior-posterior
                         vz = img_out*10;
@@ -201,6 +244,7 @@ for ii = 1:4
                         vy = img_out*10;
                     case 2  % foot-head
                         vx = img_out*10;
+                    end
                 end
             case 'Sag'
                 if ~isempty(vDir)
@@ -235,6 +279,22 @@ for ii = 1:4
     end
 end
 
+%% velocity signs from the image geometry
+% Velocity along RL, AP and FH is positive towards L, P and H (DICOM patient
+% axes: x = left, y = posterior, z = head). Volume dim 1 runs along the column
+% direction of the image, dim 2 along the row direction and dim 3 (slices)
+% along the slice normal (slices sorted along the normal). A dimension that
+% runs towards R, A or F therefore needs a sign change.
+rowVec = double(dcmorient(1:3)); rowVec = rowVec(:)';
+colVec = double(dcmorient(4:6)); colVec = colVec(:)';
+dimVec = [colVec; rowVec; cross(rowVec, colVec)];
+vSign  = ones(1,3);
+for dd = 1:3
+    [~, axd] = max(abs(dimVec(dd,:)));
+    vSign(dd) = sign(dimVec(dd,axd));
+end
+fprintf('Velocity signs from the header geometry (vx vy vz): %+.0f %+.0f %+.0f\n', vSign);
+
 %% manually change velocity directions depending on scan orientations
 
 % velocity directions correspond to the following:
@@ -247,7 +307,16 @@ switch tmpOri % orientation number (1 - axial, 2 - sagittal, 3 - coronal)
         ori.vxlabel = 'R-L';
         ori.vylabel = 'A-P';
         ori.vzlabel = 'F-H';
-        vz = -vz;
+        % labels follow the image geometry: dim 1 runs along colDir, dim 2 along rowDir
+        try
+            axLab = struct('rl','R-L','ap','A-P','fh','F-H');
+            ori.vxlabel = axLab.(colDir);
+            ori.vylabel = axLab.(rowDir);
+            thirdDir = setdiff({'rl','ap','fh'},{colDir,rowDir});
+            ori.vzlabel = axLab.(thirdDir{1});
+        catch
+        end
+        vx = vSign(1)*vx; vy = vSign(2)*vy; vz = vSign(3)*vz;
     case 'Sag'
         ori.label = 'sagittal';
         vx = -vx;
@@ -256,9 +325,7 @@ switch tmpOri % orientation number (1 - axial, 2 - sagittal, 3 - coronal)
         ori.vzlabel = 'R-L';
     case 'Cor'
         ori.label = 'coronal';
-        vx = -vx;
-        vy = -vy;
-        vz = -vz;
+        vx = vSign(1)*vx; vy = vSign(2)*vy; vz = vSign(3)*vz;
         ori.vxlabel = 'H-F';
         ori.vylabel = 'R-L';
         ori.vzlabel = 'A-P';

@@ -508,6 +508,55 @@ classdef FlowProcessing < matlab.apps.AppBase
         end
 
         % -----------------------------------------------------------------
+        % Order in which the voxel axes of a nifti segmentation have to be
+        % permuted to match the array layout of the loaded 4D flow data.
+        % The nifti header says which anatomical axis (R-L, A-P, F-H) each voxel
+        % axis runs along (dominant entry of each row of the affine, which also
+        % holds for scans with some angulation); the loaded data says the same
+        % through the labels of app.ori. If one of the two cannot be decided, the
+        % earlier rule is used (permute [2 1 3] unless the affine is axis aligned).
+        % -----------------------------------------------------------------
+        function perm = niftiPermutation(app, info)
+            T = double(info.Transform.T(1:3,1:3));   % [i j k 1] * T = [x y z 1] : one row per voxel axis
+            [~, wax] = max(abs(T), [], 2);           % dominant world axis (1 = R-L, 2 = A-P, 3 = F-H) per voxel axis
+            wax = wax(:)';
+
+            expAx = zeros(1,3);                      % world axis of the dims of the 4D flow array
+            try
+                labs = {app.ori.vxlabel, app.ori.vylabel, app.ori.vzlabel};
+                for d = 1:3
+                    L = upper(labs{d}(1));
+                    if any(L == 'RL'),     expAx(d) = 1;
+                    elseif any(L == 'AP'), expAx(d) = 2;
+                    elseif any(L == 'FH'), expAx(d) = 3;
+                    end
+                end
+            catch
+            end
+
+            if numel(unique(wax)) == 3 && numel(unique(expAx)) == 3 && all(expAx > 0)
+                perm = zeros(1,3);
+                for d = 1:3
+                    perm(d) = find(wax == expAx(d));
+                end
+            else
+                % fallback: previous rule
+                Rn = T ./ vecnorm(T);
+                isAxisAligned = true;
+                for i = 1:3
+                    if sum(abs(Rn(:,i)) > 1e-3) ~= 1
+                        isAxisAligned = false;
+                        break
+                    end
+                end
+                perm = [1 2 3];
+                if ~isAxisAligned, perm = [2 1 3]; end
+            end
+            fprintf('Nifti segmentation: voxel axes run along world axes [%s], flow data along [%s] -> permute [%s]\n', ...
+                num2str(wax), num2str(expAx), num2str(perm));
+        end
+
+        % -----------------------------------------------------------------
         % PAN: drag with the middle mouse button (or shift + left button) moves
         % the scene with the mouse on the 3D views (Loading tab, Maps tab - both
         % panels together - and Flow tab). The camera and its target are shifted
@@ -2436,7 +2485,7 @@ classdef FlowProcessing < matlab.apps.AppBase
         function applyMapZoom(app)
             % Re-apply the shared zoom factor and the pan to both Maps-tab axes (redraws can reset the camera)
             if app.mapZoom == 1 && all(app.mapPan.vis == 0) && all(app.mapPan.map == 0), return, end
-            axs = [app.VisualizationPlot, app.MapPlot];
+            axs  = [app.VisualizationPlot, app.MapPlot];
             pans = {app.mapPan.vis, app.mapPan.map};
             for k = 1:numel(axs)
                 app.removeCamPan(axs(k));       % the auto view angle must be computed for the un-panned camera
@@ -2961,42 +3010,29 @@ classdef FlowProcessing < matlab.apps.AppBase
             elseif strncmp(tmp(end-5:end),'nii.gz',5) % .nii.gz file output from nnUNET
                 % find the other files (if they exist) with the same ending
                 tmp2 = dir([app.segDirectory, '*nii.gz']);
+                % the voxel axes of the nifti may be ordered differently from the
+                % 4D flow array: decide from the nifti header (see niftiPermutation)
+                info_tmp = niftiinfo(fullfile(tmp2(1).folder,tmp));
+                perm = app.niftiPermutation(info_tmp);
                 if length(tmp2)==app.nframes    % we have a time-resolved segmentation!
                     fprintf('Time-resolved segmentation, loading %i segmentations...\n',length(tmp2))
-                    app.aorta_seg = zeros([size(app.angio) app.nframes]);
                     for ii = 1:length(tmp2)
-                        app.aorta_seg(:,:,:,ii) = double(niftiread(fullfile(tmp2(ii).folder,tmp2(ii).name)));
+                        vol = permute(double(niftiread(fullfile(tmp2(ii).folder,tmp2(ii).name))), perm);
+                        if ii == 1
+                            app.aorta_seg = zeros([size(vol) app.nframes]);
+                        end
+                        app.aorta_seg(:,:,:,ii) = vol;
                     end
                     app.isTimeResolvedSeg = 1;
                     app.SegTimeframeSpinner.Enable = 'on';
                     app.SegTimeframeSpinner.Limits = [0 app.nframes];
                 else    % only one frame
-                    app.aorta_seg = zeros(size(app.angio));
-                    app.aorta_seg = double(niftiread(fullfile(app.segDirectory,tmp)));
-                end
-                % lastly check nifti info in case of needed permutations
-                % (slicer export issue), check for rotation
-                info_tmp = niftiinfo(fullfile(tmp2(1).folder,tmp));
-                threshold = 1e-3; R = info_tmp.Transform.T(1:3,1:3);
-                Rn = R ./ vecnorm(R);
-                isAxisAligned = true;
-                for i = 1:3
-                    nz = sum(abs(Rn(:,i)) > threshold);
-                    if nz ~= 1
-                        isAxisAligned = false;
-                        break;
-                    end
-                end
-
-                if ~isAxisAligned
-                    app.aorta_seg = permute(app.aorta_seg,[2 1 3]);
+                    app.aorta_seg = permute(double(niftiread(fullfile(app.segDirectory,tmp))), perm);
                 end
             elseif strncmp(tmp(end-3:end),'.nii',3)
                 app.aorta_seg = double(niftiread(fullfile(app.segDirectory,tmp)));
                 info_tmp = niftiinfo(fullfile(app.segDirectory,tmp));
-                if any(info_tmp.Transform.T([2 3 5]) ~= 0)
-                    app.aorta_seg = permute(app.aorta_seg,[2 1 3]);
-                end
+                app.aorta_seg = permute(app.aorta_seg, app.niftiPermutation(info_tmp));
             else    % the files are still dicoms but not with a dicom ending?
                 files = dir([app.segDirectory '/*IM*']);
                 % reset the aorta segmentation
@@ -4105,6 +4141,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             if app.findBestFit_checkbox.Value && PWVcalctype < 3
                 % inform of the best fit
                 msgbox(sprintf('Best fit found for starting point=%i; R^2=%0.3f; PWV=%1.2f m/s', Chks(I), R, PWV), 'Best fit','replace')
+                app.findBestFit_checkbox.Value = 0;
             end
         end
 
@@ -6062,19 +6099,19 @@ classdef FlowProcessing < matlab.apps.AppBase
             switch value
                 case 'Vectors'
                     app.VisOptionsApp.cutoffvaluesLabel.Text = 'vector scale';
-                    app.VisOptionsApp.toXEditFieldLabel.Position = [73 180+162 25 22];
+                    app.VisOptionsApp.toXEditFieldLabel.Position = [73 180+162+22 25 22];
                     app.VisOptionsApp.toXEditFieldLabel.Text = 'to';
                     app.VisOptionsApp.maxQuiverEditField.Enable = 'on';
                     app.VisOptionsApp.maxQuiverEditField.Visible = 'on';
                 case 'Streamlines'
                     app.VisOptionsApp.cutoffvaluesLabel.Text = 'min velocity';
-                    app.VisOptionsApp.toXEditFieldLabel.Position = [78 180+162+22 35 22];
+                    app.VisOptionsApp.toXEditFieldLabel.Position = [73 180+162+22 40 22];
                     app.VisOptionsApp.toXEditFieldLabel.Text = 'cm/s';
                     app.VisOptionsApp.maxQuiverEditField.Enable = 'off';
                     app.VisOptionsApp.maxQuiverEditField.Visible = 'off';
                 case 'Pathlines'
                     app.VisOptionsApp.cutoffvaluesLabel.Text = 'min velocity';
-                    app.VisOptionsApp.toXEditFieldLabel.Position = [78 180+162+22 35 22];
+                    app.VisOptionsApp.toXEditFieldLabel.Position = [73 180+162+22 40 22];
                     app.VisOptionsApp.toXEditFieldLabel.Text = 'cm/s';
                     app.VisOptionsApp.maxQuiverEditField.Enable = 'off';
                     app.VisOptionsApp.maxQuiverEditField.Visible = 'off';

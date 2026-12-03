@@ -43,10 +43,12 @@ This software builds from previous work, and the use of this tool should be asso
       8. [Map ROI analysis](#map-roi-analysis)
       9. [Map volume analysis](#map-volume-analysis)
 6. [Flow and Pulse Wave Velocity tab](#flow-and-pulse-wave-velocity-tab)
-      1. [Flow results](#flow-results)
-      2. [Inspecting a centerline point](#flow-click)
-      3. [PWV calculation](#pwv-calculation)
-      4. [Save results](#save)
+      1. [Checking and smoothing the centerline](#centerline-smoothing)
+      2. [Flow results](#flow-results)
+      3. [Inspecting a centerline point](#flow-click)
+      4. [Adjusting the plane and contour of a point](#plane-edit)
+      5. [PWV calculation](#pwv-calculation)
+      6. [Save results](#save)
 7. [Manage Workspace tab](#manage-workspace-tab)
       1. [Save data/settings](#save-tool)
       2. [Restore data/settings](#restore-tool)
@@ -64,6 +66,8 @@ Additionally, the use of this software requires the following Matlab toolboxes:
 
 ### Data needed  <a name="data-needed"></a>
 The tool optionally works on 4D flow in different formats, listed and explained below (Philips .rec, Philips dicom, Siemens dicom, GE dicom, United Imaging dicom, mrStruct). For other formats, please contact e.m.schrauben@amsterdamumc.nl to update functionality.
+
+The anatomical orientation (the labels of the orientation marker in the 3D views) and the velocity directions are derived from the file headers (for Philips .par/.rec files from the per-slice orientation, for dicoms from the image orientation and the velocity encoding information). If the vectors in the Maps tab look wrong for your data, the `Flip vx`, `Flip vy` and `Flip vz` checkboxes on the Maps tab flip the corresponding velocity direction.
 #### Philips .par / .rec <a name="philips-parrec"></a> 
 Reconstructed .par / .rec files from a Philips 4D flow acquisition can be directly loaded in. All files shouled be located within a single folder. The typical fileordering would be as follows as follows:\
 SUBJECTID or other identifier_1.par, SUBJECTID or other identifier_1.rec\
@@ -123,6 +127,8 @@ An external 3D viewer, [imtool3d](https://github.com/tanguyduval/imtool3D_td), l
 
 ### Crop Data  <a name="crop-data"></a>
 Cropping of data to include only the vessels of interest is recommended and can be performed using the individual `Crop button` above each MIP.
+#### Auto-crop
+Once a segmentation has been loaded (`Load Segmentation`) or updated with the `Manual segmentation update` button, an `Auto-crop Data` button appears. It crops all data to the bounding box of the segmentation, with a border of 1 voxel on every side, and then disables the other crop buttons (the same as pressing `Finished Cropping`). Time frames chosen in 'frames to use' are applied at the same time. If you wish to crop by hand instead, use the `Crop button`s and `Finished Cropping` before using the auto-crop.
 #### Optional cropping in time
 Using the 'View Data' button, the user can check data quality (magnitude plus 3 velocity directions over time). The user can also crop the data in time (e.g. only saving systolic phases) by setting the ‘frames to use’ field. The MIP is updated accordingly.
 
@@ -194,7 +200,7 @@ All 3D viewers in the tool (Loading tab, Maps tab and Flow and Pulse Wave Veloci
 | scroll wheel | zoom in/out |
 | middle mouse button drag (or `shift` + left button drag) | pan (move) the 3D view |
 | `Reset view` button, or `r` key | return to the default view (rotation, zoom and pan) |
-| `Axial`, `Sagittal`, `Coronal` buttons (Maps tab) | show the map in the chosen standard orientation |
+| `Axial`, `Sagittal`, `Coronal` buttons (Maps tab, 'Quick view' at the right of the tab) | show the map in the chosen standard orientation |
 | left/right arrow keys (Maps tab) | previous/next time frame |
 | up/down arrow keys (Maps tab, slice-wise vectors) | previous/next slice |
 | space bar (Maps tab) | start/stop [playback](#playback) |
@@ -242,7 +248,7 @@ The `Visualization options` button opens a dialog with the display settings of b
 - *erode mask 1 voxel*: erodes the segmentation by one voxel for the selected map, to exclude voxels at the vessel wall
 - *map slice projection*: how the 3D map is projected to the 2D display: 'mean' or 'max' through the slice direction
 - *smooth map*: 2x bicubic interpolation for a smoother-looking map. Smoothing is switched off automatically during ROI analysis
-- *colorbar Location*, *Colormap* (also 'inverse jet'), *Text color* and *background color*
+- *colorbar Location*, *Colormap* (also 'inverse jet'), *Text color* and *background color*: the background colour is also used for everything outside of the segmentation in the map, and for the lowest colour of the colormap
 
 
 ### Maps  <a name="map-panel"></a>
@@ -292,13 +298,59 @@ Then click `Check centerline, calculate flow`. At each centerline point, an orth
 
 <img src="img9.png?raw=true" width="450px">
 
+### Checking and smoothing the centerline  <a name="centerline-smoothing"></a>
+After `Check centerline, calculate flow` you are asked 'Is this correct?':
+- `Yes, continue`: use the selected branches
+- `No, select new branches`: go back and change the branch numbers
+- `Pick start/end points`: instead of using the branches, click the start and the end of the vessel of interest on the segmentation in a 3D figure (the clicks snap to the segmentation skeleton) and press Enter
+
+The centerline is then smoothed with a spline and shown in an `Adjust spline smoothing` figure together with the cross-sectional planes (their width is set with the plane width field, in mm):
+- *Smoothing (%)*: the percentage of the original centerline points that is used to fit the spline (1 to 50, default 10). A lower value gives a smoother centerline, a higher value follows the original centerline points more closely
+- *Plane spacing*: every how many centerline points a plane is drawn (display only)
+- the rotate cursor is switched on from the start: drag in the figure to rotate the view and check that the planes are orthogonal to the centerline
+
+Click `Accept` to start the flow calculation with the chosen smoothing, or `Cancel` to go back.
+
 ### Flow results  <a name="flow-results"></a>
 Resulting flow waveforms and values are shown for each centerline point. Subsets of points can be selected and shown using the PWV Points input and `Examine flow waveforms` button.
 
 ### Inspecting a centerline point  <a name="flow-click"></a>
-The 3D view of the vessel on this tab uses the same mouse controls as the other viewers (drag to rotate, scroll to zoom, middle-button drag to pan, `Reset view` button or `r` key). To inspect a single location, click (without dragging) on the vessel centerline: the nearest centerline point is marked in the 3D view and its waveform is drawn as a thick black line over the other waveforms. The point number is also printed in the Matlab command window, which makes it easy to find the point number of a location of interest when choosing the PWV Points.
+The 3D view of the vessel on this tab uses the same mouse controls as the other viewers (drag to rotate, scroll to zoom, middle-button drag to pan, `Reset view` button or `r` key). The 3D view is coloured with the parameter chosen in the dropdown menu (total flow in mL/cycle, peak flow, mean velocity or peak velocity).
+
+To inspect a single location, click (without dragging) on the vessel centerline. The nearest centerline point is then:
+- marked with a white circle in the 3D view
+- labelled with the value of the displayed parameter at that point (just the number, e.g. the total flow in mL/cycle)
+- outlined with a faint line along the vessel contour (cross section) that is used for that point
+- shown as a thick black line over the other waveforms, with its point number and distance along the vessel above the waveform plot
+
+The point number is also printed in the Matlab command window, which makes it easy to find the point number of a location of interest when choosing the PWV Points. The `Reset view` button (or `r` key) resets the view and also removes this highlight.
 
 <img src="flow_click.png?raw=true" width="600px">
+
+### Adjusting the plane and contour of a point  <a name="plane-edit"></a>
+Once a centerline point has been clicked, an `Update plane/contour` button appears in the 3D view. It lets you check and, if needed, correct the cross section that is used for that point: the orientation of the plane, and the contour of the vessel within it. This opens a dialog and adds an interactive plane to the 3D view.
+
+**The dialog** shows, for the current plane:
+- the angio image with the vessel contour (the image axes are labelled 'vertical axis' and 'horizontal axis', in red and blue)
+- the segmentation (cross section) of the current time frame
+- the magnitude image and the through-plane velocity image (cm/s) of the current time frame
+- the flow waveform through the plane (blue), with the stored waveform of the original plane as a dashed gray line
+- a text box with the plane normal, the angle to the original normal, the area, total flow, peak flow and mean through-plane velocity (with the stored values for comparison)
+
+The time frame is set with the slider or with the left/right arrow keys.
+
+**Rotating the plane.** The plane is shown in the 3D view as a semi-transparent square with its normal, its two in-plane axes and a ring around each axis. Drag the red ring to rotate the plane about its vertical axis, and the blue ring to rotate it about its horizontal axis (these are the vertical and horizontal axes of the images in the dialog). Dragging anywhere else rotates the 3D view as usual. When you release the mouse button, the images, the contour, the area and the flow are recalculated for the new plane; the contour of the vessel in the new plane is found in the same way as in the original flow calculation. `Reset plane` returns to the original orientation. Rotate the plane first and edit the contour afterwards: changing the plane discards contours that were edited by hand.
+
+**Editing the contour.** The contour can be edited for each time frame separately, so the area may change over the cardiac cycle:
+- `Edit contour` places handles on a closed B-spline that follows the contour of the current time frame. Drag a handle in any of the four images (they all show the same contour). Double-click on the curve to add a handle there, right-click on a handle to remove it (at least 4 handles remain).
+- `Revert contour` goes back to the automatic contour in the current frame, `Revert all` in all frames
+- `Copy to all frames` uses the contour of the current frame in every frame; `Copy to next frame` copies it to the next frame and moves there, so you can go through the cardiac cycle and make small adjustments at each frame
+- time frames that were not edited keep their automatic contour
+
+**Apply / Cancel.** `Apply` stores the new plane orientation, contours, areas and flow waveform for this centerline point. The Flow tab (3D colouring, waveforms) is updated, and the new planes are used when planes or contours are shown on the Maps tab. `Cancel` (or closing the dialog) leaves everything unchanged. Note that:
+- calculated pulse wave velocity is not updated automatically: press `Calculate PWV` again after editing points
+- running `Check centerline, calculate flow` again recalculates all points, and discards edits made here
+- the contour from a hand edit is a fixed region: for data with a time-resolved segmentation it replaces the segmentation in the frames that you edited
 
 ### PWV calculation  <a name="pwv-calculation"></a>
 For the subset of PWV points selected, PWV can be calculated using the `Calculate PWV` button. This calculation will use the dropdown menu selected calculation method. The following is an overview of available methods:
@@ -321,10 +373,10 @@ Below is an example screenshot:
 This tab allows the user to save or restore the data/settings, or to reset the entire workspace
 
 ### Save data/settings <a name="save-tool"></a>
-To save the entire app/tool data/settings into a Matlab struct, press the `Save app state` button.
+To save the entire app/tool data/settings into a Matlab struct, press the `Save app state` button. This stores the loaded and processed data, segmentations, the centerline and flow results (including planes and contours edited by hand), calculated maps and the state of the controls and the visualization options.
 
 ### Restore data/settings <a name="restore-tool"></a>
-Restore the app/tool data/settings by pressing the `Restore app state` button. This will prompt selection of a pre-saved .mat file.
+Restore the app/tool data/settings by pressing the `Restore app state` button. This will prompt selection of a pre-saved .mat file. The views of the Loading, Maps and Flow tabs are rebuilt from the restored data. Files saved with an earlier version of the tool do not contain the plane information of the centerline points (needed for the contour planes of the Maps tab and for [adjusting a plane](#plane-edit)); run `Check centerline, calculate flow` again after restoring such a file.
 
 ### Reset tool <a name="reset-tool"></a>
 The `Clear app and restart` button resets all settings and clears the workspace. It is recommended to do this before starting any new analysis.

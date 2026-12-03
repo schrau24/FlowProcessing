@@ -10,7 +10,7 @@ classdef FlowProcessing < matlab.apps.AppBase
         VelocityUnwrapping              matlab.ui.control.Button
         ProcessingPanel                 matlab.ui.container.Panel
         MapsPushButton                  matlab.ui.control.Button
-        PulseWaveVelocityPushButton     matlab.ui.control.Button
+        FlowPushButton     matlab.ui.control.Button
         DVisualizationPanel             matlab.ui.container.Panel
         ManualsegmentationupdateButton  matlab.ui.control.Button
         mask10                          matlab.ui.control.CheckBox
@@ -46,7 +46,7 @@ classdef FlowProcessing < matlab.apps.AppBase
         AxesY                           matlab.ui.control.UIAxes
         AxesX                           matlab.ui.control.UIAxes
         LoadDataPanel                   matlab.ui.container.Panel
-        InterpolateData                 matlab.ui.control.Button
+        AutoCropButton                  matlab.ui.control.Button
         ScanInfoTable                   matlab.ui.control.Table
         SegmentationDirectoryEditField  matlab.ui.control.EditField
         SegmentationDirectoryEditFieldLabel  matlab.ui.control.Label
@@ -142,6 +142,7 @@ classdef FlowProcessing < matlab.apps.AppBase
         DisplayDistanceCheckbox         matlab.ui.control.CheckBox
         Reset3DviewButton               matlab.ui.control.Button
         ResetFlowRotationButton         matlab.ui.control.Button
+        UpdatePlaneButton               matlab.ui.control.Button
         View3D_2                        matlab.ui.control.UIAxes
         PWVCalcDisplay                  matlab.ui.control.UIAxes
         WaveformsDisplay                matlab.ui.control.UIAxes
@@ -185,7 +186,6 @@ classdef FlowProcessing < matlab.apps.AppBase
         segment;                    % the segmentation, updated throughout
         isSegmentationLoaded = 0;   % is the manual segmentation loaded?
         isTimeResolvedSeg = 0;      % is a time-resolved segmentation loaded?
-        isInterpolated = 0;         % is the data (and segmentation) interpolated?
         isCropped = 0;              % have we performed any cropping?
         mask;                       % the mask
         isRawDataCropped;           % have we cropped the raw data yet?
@@ -260,6 +260,8 @@ classdef FlowProcessing < matlab.apps.AppBase
         % Flow-tab 3D view: click-to-highlight and user rotate/zoom
         flowViewUserSet = false;    % true once the user has used rotate/zoom; camera is then kept across redraws
         flowPickIdx     = [];       % centerline index (row of branchActual) currently highlighted
+        planeGizmo      = [];       % PlaneGizmo (rotate the plane in the flow-tab 3D view) while editing a plane
+        planeEditor     = [];       % controller of the plane/contour dialog (editPlaneContour)
         flowDrag        = struct('start',[0 0],'last',[0 0],'moved',false,'cp',zeros(2,3));  % state of a mouse press on the flow-tab 3D view
         mapZoom         = 1;        % cumulative zoom factor shared by VisualizationPlot and MapPlot
         camDrag         = struct('key','','last',[0 0],'dirty',false,'t',[]);  % state of a drag-rotate on View3D / VisualizationPlot
@@ -769,6 +771,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             % Initialize figure
             app.flowViewUserSet = false;
             app.flowPickIdx = [];
+            app.UpdatePlaneButton.Visible = 'off';
             colorbar(app.View3D_2,'off')
             cla(app.View3D_2);
 
@@ -871,9 +874,10 @@ classdef FlowProcessing < matlab.apps.AppBase
             cbar = colorbar(app.View3D_2);
             set(get(cbar,'xlabel'),'string',axisText,'fontsize',16,'Color','black');
             set(cbar,'FontSize',14,'color','black','Location','west');
-            pos = get(cbar,'position');
-            pos = [0.01 0.01 pos(3) 0.33];
-            set(cbar,'position',pos);
+            % lower-left corner, above the 'Reset view' button / 'Display distance' checkbox
+            cbar.Units = 'pixels';
+            pos = cbar.Position;
+            cbar.Position = [8 48 pos(3) 230];
 
             % make it look good
             axis(app.View3D_2, 'vis3d')
@@ -922,6 +926,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             try app.View3D_2.Interactions = []; catch, end
             try app.View3D_2.Toolbar.Visible = 'off'; catch, end
             app.View3D_2.PickableParts = 'all';
+            if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo)
+                app.planeGizmo.redraw();        % the axes were cleared above
+            end
             drawnow;
         end
 
@@ -1028,24 +1035,55 @@ classdef FlowProcessing < matlab.apps.AppBase
                 return
             end
             app.flowPickIdx = idx;
+            app.UpdatePlaneButton.Visible = 'on';       % offer plane/contour editing for the inspected point
 
             % --- 3D marker (plot space: X = col, Y = row, Z = slice) ---
             ax3 = app.View3D_2;
             delete(findall(ax3,'Tag','flowPick'));
+            delete(findall(ax3,'Tag','flowPickText'));
+            delete(findall(ax3,'Tag','flowPickContour'));
             p = double(app.branchActual(idx,:));
-            held = ishold(ax3); hold(ax3,'on');
-            plot3(ax3, p(2), p(1), p(3), 'o', 'MarkerSize',14, 'LineWidth',2.5, ...
-                'MarkerFaceColor','w', 'MarkerEdgeColor','k', ...
-                'Tag','flowPick', 'PickableParts','none');
-            if ~held, hold(ax3,'off'); end
 
             % --- waveform for this point ---
             siz = size(app.aorta_seg);
             lin = sub2ind(siz(1:3), round(p(1)), round(p(2)), round(p(3)));
             wf  = app.flowPulsatile_vol(lin,:);
+            wfFlow = wf;
             if ~contains(app.ParameterDropDown.Value,'flow')
                 wf = wf./app.area_val(idx,:);
             end
+
+            % value of the parameter currently shown on the 3D map (same definitions as view3D_wParams)
+            switch app.ParameterDropDown.Value
+                case 'total flow',    val = app.flowPerHeartCycle_vol(lin);
+                case 'peak flow',     val = max(wfFlow);
+                case 'mean velocity', val = mean(wf);
+                case 'peak velocity', val = max(wf);
+                otherwise,            val = NaN;
+            end
+            if abs(val) >= 100
+                valStr = sprintf('%.0f', val);
+            else
+                valStr = sprintf('%.3g', val);
+            end
+
+            held = ishold(ax3); hold(ax3,'on');
+            plot3(ax3, p(2), p(1), p(3), 'o', 'MarkerSize',14, 'LineWidth',2.5, ...
+                'MarkerFaceColor','w', 'MarkerEdgeColor','k', ...
+                'Tag','flowPick', 'PickableParts','none');
+            text(ax3, p(2)+3, p(1), p(3), valStr, ...
+                'FontSize',16, 'FontWeight','bold', 'Color','k', ...
+                'BackgroundColor','w', 'EdgeColor','k', 'Margin',3, ...
+                'HorizontalAlignment','left', 'Clipping','off', ...
+                'Tag','flowPickText', 'HitTest','off', 'PickableParts','none');
+
+            % nearly transparent line along the vessel contour of the cross section at this point
+            [cx, cy, cz] = app.flowContourLine(idx);
+            if ~isempty(cx)
+                plot3(ax3, cx, cy, cz, '-', 'Color',[0 0 0 0.3], 'LineWidth',3, ...
+                    'Tag','flowPickContour', 'HitTest','off', 'PickableParts','none');
+            end
+            if ~held, hold(ax3,'off'); end
             card_time = (0:app.nframes-1)*app.timeres;
 
             axW = app.WaveformsDisplay;
@@ -1063,6 +1101,24 @@ classdef FlowProcessing < matlab.apps.AppBase
             end
         end
 
+        function [cx, cy, cz] = flowContourLine(app, idx)
+            % Outline of the segmented vessel cross section at centerline point idx,
+            % in the plot space of View3D_2 (X = column, Y = row, Z = slice).
+            % Uses the contour masks / plane coordinates stored by the flow calculation.
+            cx = []; cy = []; cz = [];
+            if isempty(app.contours) || isempty(app.contourCoords) || ...
+                    ~isfield(app.contourCoords,'x') || idx > size(app.contourCoords.x,1) || ...
+                    idx > size(app.contours,1)
+                return
+            end
+            W  = round(sqrt(size(app.contourCoords.x,2)));
+            M  = reshape(double(app.contours(idx,:,1)), [W W]);
+            Xr = reshape(double(app.contourCoords.x(idx,:)), [W W]);   % row positions (dim 1)
+            Yc = reshape(double(app.contourCoords.y(idx,:)), [W W]);   % column positions (dim 2)
+            Zs = reshape(double(app.contourCoords.z(idx,:)), [W W]);   % slice positions (dim 3)
+            [cx, cy, cz] = maskOutline3D(M, Xr, Yc, Zs);
+        end
+
         function View3D_2ButtonDown(app, ~)
             % Mouse press on the flow-tab 3D view. Dragging rotates the view;
             % a press-and-release without moving picks the nearest centerline point.
@@ -1071,10 +1127,25 @@ classdef FlowProcessing < matlab.apps.AppBase
             end
             fig = app.FlowProcessingUIFigure;
             if strcmp(fig.SelectionType, 'extend'), return, end      % middle button = pan (handled in WindowButtonDown)
+            if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo) && app.planeGizmo.beginDrag(fig)
+                % a ring of the plane gizmo was grabbed: rotate the plane instead of the view
+                fig.WindowButtonMotionFcn = @(~,~) app.planeGizmo.dragTo(fig);
+                fig.WindowButtonUpFcn     = @(~,~) planeGizmoRelease(app);
+                return
+            end
             app.flowDrag = struct('start',fig.CurrentPoint,'last',fig.CurrentPoint,'moved',false, ...
                 'cp',app.View3D_2.CurrentPoint);
             fig.WindowButtonMotionFcn = @(~,~) flowViewDrag(app);
             fig.WindowButtonUpFcn     = @(~,~) flowViewRelease(app);
+        end
+
+        function planeGizmoRelease(app)
+            fig = app.FlowProcessingUIFigure;
+            fig.WindowButtonMotionFcn = '';
+            fig.WindowButtonUpFcn     = '';
+            if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo)
+                app.planeGizmo.endDrag();       % hands the new orientation to the plane dialog
+            end
         end
 
         function flowViewDrag(app)
@@ -1096,6 +1167,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             fig.WindowButtonUpFcn     = '';
             if app.flowDrag.moved
                 return
+            end
+            if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo)
+                return          % editing a plane: a click must not change the inspected point
             end
             % it was a click: snap to the nearest centerline point (min distance to the pick ray)
             cp = app.flowDrag.cp;                   % [2 x 3] near/far points in data coordinates
@@ -1355,7 +1429,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 backgroundC = [1 1 1];
                 axisText = [0 0 0];
                 cmap = 'jet';
-                cbarLoc = 'bottom-left';
+                cbarLoc = 'lower-left';
             else
                 if isempty(app.visParams.maxVel)
                     app.visParams.maxVel = app.VENC/10;
@@ -1380,13 +1454,13 @@ classdef FlowProcessing < matlab.apps.AppBase
             set(app.cbar_vis,'FontSize',13,'color',axisText,'Location','west');
             pos = get(app.cbar_vis,'position');
             switch cbarLoc
-                case 'bottom-left'
+                case 'lower-left'
                     pos = [0.01 0.02 pos(3) 0.2];
                 case 'mid-left'
                     pos = [0.01 0.41 pos(3) 0.2];
                 case 'upper-left'
                     pos = [0.01 0.75 pos(3) 0.2];
-                case 'bottom-right'
+                case 'lower-right'
                     pos = [0.99-pos(3) 0.02 pos(3) 0.2];
                 case 'mid-right'
                     pos = [0.99-pos(3) 0.41 pos(3) 0.2];
@@ -2184,7 +2258,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                     backgroundC = [1 1 1];
                     axisText = [0 0 0];
                     cmap = 'jet(256)';
-                    cbarLoc = 'bottom-left';
+                    cbarLoc = 'lower-left';
                 else
                     scale = [app.visParams.minMap, app.visParams.maxMap];
                     backgroundC = visColor(app.VisOptionsApp.backgroundDropDown_2.Value);
@@ -2205,6 +2279,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 else
                     [outImg, xr, yr] = app.projectMapImage(outVol, currSeg, t);
                     hImg = imagesc(app.MapPlot, xr, yr, outImg);
+                    hImg.AlphaData = double(~isnan(outImg));    % pixels outside the segmentation: transparent (axes colour)
                     hImg.Tag = 'map_img';
                 end
 
@@ -2213,6 +2288,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 cbar = colorbar(app.MapPlot);
                 app.MapGroup.BackgroundColor = backgroundC;
                 app.MapGroup.ForegroundColor = axisText;
+                app.MapPlot.Color = backgroundC;        % NaN pixels (outside the segmentation) show the axes colour
                 if isSliceWise && contains(app.MapType.Value,'velocity')
                     cBarString = 'velocity cm/s';
                 end
@@ -2221,13 +2297,13 @@ classdef FlowProcessing < matlab.apps.AppBase
                 % change cbar size to fit in corner
                 pos = get(cbar,'position');
                 switch cbarLoc
-                    case 'bottom-left'
+                    case 'lower-left'
                         pos = [0.01 0.02 pos(3) 0.2];
                     case 'mid-left'
                         pos = [0.01 0.41 pos(3) 0.2];
                     case 'upper-left'
                         pos = [0.01 0.78 pos(3) 0.2];
-                    case 'bottom-right'
+                    case 'lower-right'
                         pos = [0.99-pos(3) 0.02 pos(3) 0.2];
                     case 'mid-right'
                         pos = [0.99-pos(3) 0.41 pos(3) 0.2];
@@ -2474,7 +2550,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                         [vol, seg] = app.getMapVolume(t, t);
                         [outImg, xr, yr] = app.projectMapImage(vol, seg, 1);
                     end
-                    set(h, 'CData',outImg, 'XData',xr, 'YData',yr);
+                    set(h, 'CData',outImg, 'AlphaData',double(~isnan(outImg)), 'XData',xr, 'YData',yr);
                     done = true;
                 end
             catch
@@ -2579,9 +2655,9 @@ classdef FlowProcessing < matlab.apps.AppBase
 
             app.FlowProcessingUIFigure.Icon = 'vectors.png';
             app.MapsPushButton.Icon = 'vectors.png';
-            app.InterpolateData.Icon = 'interpolate.jpg';
             app.VelocityUnwrapping.Icon = 'unwrap.jpg';
             app.DFW.Icon = 'DFW.jpg';
+            app.FlowPushButton.Icon = 'waveform.png';
 
             % Build maskHandles cell array – eliminates all eval(sprintf('app.mask%i...')) calls
             app.maskHandles = {app.mask1, app.mask2, app.mask3, app.mask4, app.mask5, ...
@@ -2705,8 +2781,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.rotAngles2 = [0 0 0];
             app.isRawDataCropped = 0;
 
-            % enable intepolate button
-            app.InterpolateData.Enable = 'on';
+            % auto-crop is offered once a segmentation is loaded or updated
+            app.AutoCropButton.Visible = 'off';
 
             app.ViewDataButton.Enable = 'on';
             app.FramesToUse.Enable = 'on';
@@ -2877,7 +2953,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             end
 
             % try to run some basic functions
-            app.InterpolateData.Enable = 'on';
+            app.AutoCropButton.Visible = matlab.lang.OnOffSwitchState(~app.isRawDataCropped && app.isSegmentationLoaded);
             app.ViewDataButton.Enable = 'on';
             app.ManualsegmentationupdateButton.Visible = 'on';
             try
@@ -2967,6 +3043,17 @@ classdef FlowProcessing < matlab.apps.AppBase
                 disp(['could not restore  updateVisualization: ', err.identifier])
             end
             try
+                % flow tab: no highlighted point / stored camera of the previous session
+                app.flowPickIdx = [];
+                app.flowViewUserSet = false;
+                app.UpdatePlaneButton.Visible = 'off';
+                if ~isempty(app.flowPulsatile_vol)
+                    app.DisplayDistanceCheckbox.Enable = true;
+                    app.DisplayDistanceCheckbox.Visible = 'on';
+                    app.ParameterDropDown.Enable = true;
+                    app.ParameterDropDown.Visible = 'on';
+                    app.ParameterLabel.Visible = 'on';
+                end
                 plotWaveforms(app);
             catch err
                 disp(['could not restore  plotWaveforms: ', err.identifier])
@@ -3067,6 +3154,9 @@ classdef FlowProcessing < matlab.apps.AppBase
 
             app.isSegmentationLoaded = 1;
             app.ManualsegmentationupdateButton.Visible = 'on';
+            if ~app.isRawDataCropped
+                app.AutoCropButton.Visible = 'on';      % crop the data around the loaded segmentation
+            end
 
             if app.isTimeResolvedSeg
                 app.SegTimeframeSpinner.Value = app.time_peak;
@@ -3300,6 +3390,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
                 % disable crop buttons
                 app.CropButton.Enable = 'off';
+                app.AutoCropButton.Visible = 'off';
                 app.CropButton_2.Enable = 'off';
                 app.CropButton_3.Enable = 'off';
                 app.FinishedCroppingButton.Enable = 'off';
@@ -3393,8 +3484,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.MapVolumetricanalysis.Enable = 'on';
         end
 
-        % Button pushed function: PulseWaveVelocityPushButton
-        function PulseWaveVelocityPushButtonButtonPushed(app, ~)
+        % Button pushed function: FlowPushButton
+        function FlowPushButtonButtonPushed(app, ~)
 
             % if raw data is not yet cropped, do it now!
             if ~app.isRawDataCropped
@@ -3403,6 +3494,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
                 % disable crop buttons
                 app.CropButton.Enable = 'off';
+                app.AutoCropButton.Visible = 'off';
                 app.CropButton_2.Enable = 'off';
                 app.CropButton_3.Enable = 'off';
                 app.FinishedCroppingButton.Enable = 'off';
@@ -3436,12 +3528,125 @@ classdef FlowProcessing < matlab.apps.AppBase
             reset3DSegmentationAndCenterline(app);
         end
 
+        % Button pushed function: UpdatePlaneButton
+        function UpdatePlaneButtonPushed(app, ~)
+            % Inspect / adjust the cross-sectional plane at the clicked centerline point.
+            % The plane is rotated in the 3D view (utilities/contour/PlaneGizmo.m); the images,
+            % contour and flow are shown in a dialog (utilities/contour/editPlaneContour.m).
+            idx = app.flowPickIdx;
+            if isempty(idx) || isempty(app.contours) || isempty(app.vesselTangent) || isempty(app.tangent_V)
+                return
+            end
+            p   = round(double(app.branchActual(idx,:)));
+            lin = sub2ind(size(app.angio), p(1), p(2), p(3));
+
+            data = struct();
+            data.angio = app.angio;
+            data.MAG   = app.MAG;
+            data.v     = app.v;
+            % segmentation as used by the flow calculation (runFlowCalculation)
+            if app.isTimeResolvedSeg
+                data.seg = app.aorta_seg;
+            elseif app.isSegmentationLoaded
+                data.seg = double(app.getCurrentSeg(1));
+            else
+                data.seg = [];
+            end
+            data.isSegLoaded       = app.isSegmentationLoaded;
+            data.isTimeResolvedSeg = app.isTimeResolvedSeg;
+            data.nframes    = app.nframes;
+            data.timeres    = app.timeres;
+            data.pixdim     = app.pixdim;
+            data.planeWidth = app.contourCoords.planeWidth;
+            data.center     = double(app.branchActual(idx,:));
+            data.T          = double(app.vesselTangent(idx,:));
+            data.V2         = double(app.tangent_V(idx,:));
+            data.origFlow   = app.flowPulsatile_vol(lin,:);
+            data.origArea   = app.area_val(idx,:);
+            data.previewFcn = @(R) app.previewFlowPlane(idx, R);
+            data.onApply    = @(res) app.finishPlaneEdit(idx, res);
+            data.onCancel   = @() app.finishPlaneEdit(idx, []);
+
+            app.UpdatePlaneButton.Enable = 'off';
+            T  = data.T / norm(data.T);
+            V2 = data.V2 - dot(data.V2, T) * T;  V2 = V2 / norm(V2);
+            app.planeEditor = editPlaneContour(data, idx);
+            app.planeGizmo  = PlaneGizmo(app.View3D_2, data.center, T, V2, cross(T, V2), ...
+                data.planeWidth, @(T, V2, V3) app.planeEditor.setBasis(T, V2, V3));
+        end
+
+        function finishPlaneEdit(app, idx, res)
+            % the plane dialog was closed: res = [] (cancelled) or the edited plane
+            if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo), delete(app.planeGizmo); end
+            app.planeGizmo  = [];
+            app.planeEditor = [];
+            app.UpdatePlaneButton.Enable = 'on';
+            if isempty(res)
+                app.previewFlowPlane(idx, []);      % back to the stored contour
+            else
+                applyFlowPlaneEdit(app, idx, res);
+            end
+        end
+
+        function previewFlowPlane(app, idx, R)
+            % show the contour of the plane being edited in the Flow tab 3D view
+            % (R = [] restores the stored contour)
+            ax3 = app.View3D_2;
+            delete(findall(ax3,'Tag','flowPickContour'));
+            if ~isempty(R) && ~isempty(app.planeGizmo) && isvalid(app.planeGizmo)
+                app.planeGizmo.setBasis(R.T, R.V2, R.V3);
+            end
+            if isempty(R)
+                [cx, cy, cz] = app.flowContourLine(idx);
+            else
+                [cx, cy, cz] = maskOutline3D(R.mask(:,:,1), R.Xr, R.Yc, R.Zs);
+            end
+            if isempty(cx), return, end
+            held = ishold(ax3); hold(ax3,'on');
+            plot3(ax3, cx, cy, cz, '-', 'Color',[0 0 0 0.3], 'LineWidth',3, ...
+                'Tag','flowPickContour', 'HitTest','off', 'PickableParts','none');
+            if ~held, hold(ax3,'off'); end
+            drawnow limitrate;
+        end
+
+        function applyFlowPlaneEdit(app, idx, R)
+            % write the edited plane (orientation, contour, area, flow) of centerline
+            % point idx back into the stored flow results
+            p   = round(double(app.branchActual(idx,:)));
+            lin = sub2ind(size(app.angio), p(1), p(2), p(3));
+            nPx = numel(R.Xr);
+
+            app.vesselTangent(idx,:)    = R.T;
+            app.tangent_V(idx,:)        = R.V2;
+            app.contourCoords.x(idx,:)  = R.Xr(:)';     % row positions (dim 1)
+            app.contourCoords.y(idx,:)  = R.Yc(:)';     % column positions (dim 2)
+            app.contourCoords.z(idx,:)  = R.Zs(:)';     % slice positions (dim 3)
+            app.contours(idx,:,:)       = reshape(R.mask, [1 nPx size(R.mask,3)]);
+            app.contourCoords.seg(idx,:) = reshape(R.mask(:,:,1), [1 nPx]);
+            app.area_val(idx,:)         = R.area;
+            app.flowPulsatile_vol(lin,:) = R.flow;
+            app.flowPerHeartCycle_vol(lin) = sum(R.flow) * app.timeres / 1000;
+
+            app.visPlaneKey = [];       % planes/contours in the Maps tab must be rebuilt
+            view3D_wParams(app);
+            plotWaveforms(app);         % also redraws the highlight of the inspected point
+            if isfield(R,'manualContour') && R.manualContour
+                how = sprintf('hand-edited contour in %d frames', numel(R.manualFrames));
+            else
+                how = 'automatic contour';
+            end
+            fprintf('Plane/contour of centerline point %i updated (%s)\n', idx, how);
+        end
+
         % Button pushed function: ResetFlowRotationButton
         function ResetFlowRotationButtonPushed(app, ~)
-            % reset rotation/zoom of the flow-tab 3D view (keeps the flow display and highlighted point)
+            % reset rotation/zoom of the flow-tab 3D view and clear the clicked-point
+            % highlight (marker, value label, contour line and highlighted waveform)
             if isempty(app.flowPulsatile_vol) || isempty(app.branchActual)
                 return
             end
+            app.flowPickIdx = [];
+            app.UpdatePlaneButton.Visible = 'off';
             app.flowViewUserSet = false;
             app.View3D_2.CameraViewAngleMode = 'auto';
             plotWaveforms(app);
@@ -3728,7 +3933,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             view(ax3d,[0 0 -1]);
             camorbit(ax3d,app.rotAngles(2),app.rotAngles(1),[1 1 0]);
             legend(ax3d, {'Surface','Centerline','Start','End'}, 'Location','best');
-            title(ax3d, 'Adjust sliders, then click Accept');
+            title(ax3d, {'Adjust sliders, then click Accept', 'Drag in the view to rotate and check the planes are orthogonal to the centerline'});
+            rotate3d(fig, 'on');     % rotate cursor on from the start, to inspect plane orientation
 
             % --- slider row 1: smoothing --------------------------------
             uicontrol(fig, 'Style','text', 'Units','normalized', ...
@@ -3905,6 +4111,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             % View results (new geometry: drop any stored camera / highlighted point)
             app.flowViewUserSet = false;
             app.flowPickIdx = [];
+            app.UpdatePlaneButton.Visible = 'off';
             view3D_wParams(app);
             plotWaveforms(app);
 
@@ -4366,6 +4573,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
                 % disable crop buttons
                 app.CropButton.Enable = 'off';
+                app.AutoCropButton.Visible = 'off';
                 app.CropButton_2.Enable = 'off';
                 app.CropButton_3.Enable = 'off';
                 app.FinishedCroppingButton.Enable = 'off';
@@ -4865,6 +5073,21 @@ classdef FlowProcessing < matlab.apps.AppBase
         % wrong, the screen capture is used (with the region taken from the
         % axes positions, not from fixed pixel numbers).
         % -----------------------------------------------------------------
+        function rect = mapPanelRect(app)
+            % screen-capture rectangle [x y w h] (figure pixels) of the Map
+            % panel, taken from the panel's actual position so it follows
+            % any change of the panel size (same rect as the earlier fixed
+            % [476 25 475 690], i.e. the panel minus its 12 px title strip)
+            pg = getpixelposition(app.MapGroup, true);
+            rect = [pg(1) pg(2) pg(3) pg(4)-12];
+            figPos = getpixelposition(app.FlowProcessingUIFigure);
+            rect(1) = max(rect(1), 1);
+            rect(2) = max(rect(2), 1);
+            rect(3) = min(rect(3), figPos(3) - rect(1) + 1);
+            rect(4) = min(rect(4), figPos(4) - rect(2) + 1);
+            rect = round(rect);
+        end
+
         function ff = captureVisFrame(app, withMap)
             if app.captureFastOK
                 try
@@ -5199,7 +5422,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 h = drawpolygon(app.MapPlot,'color', ...
                     visColor(app.VisOptionsApp.TextcolorDropDown_2.Value),'FaceAlpha',0);
                 BW = createMask(h); idx = find(BW);
-                ff = getframe(app.FlowProcessingUIFigure, [476 25 475 690]);
+                ff = getframe(app.FlowProcessingUIFigure, app.mapPanelRect());
                 im = frame2im(ff);
                 app.MapPlot.Toolbar.Visible = 'on';
                 saveFrame = app.TimeframeSpinner.Value;
@@ -5274,7 +5497,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                                 hold(app.MapPlot,'off');
                                 drawnow;
                             end
-                            ff2 = getframe(app.FlowProcessingUIFigure, [476 25 475 690]);
+                            ff2 = getframe(app.FlowProcessingUIFigure, app.mapPanelRect());
                             im2 = frame2im(ff2);
                             if ~strcmp(mapTypes{mt},'wall shear stress')
                                 map_var2 = app.computeMapROI(idx);
@@ -5536,7 +5759,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
             t = app.TimeframeSpinner.Value;
             % first save image with current ROI and time frame
-            ff = getframe(app.FlowProcessingUIFigure, [476 25 475 690]);
+            ff = getframe(app.FlowProcessingUIFigure, app.mapPanelRect());
             % Turn screenshot into image
             im = frame2im(ff);
             app.MapPlot.Toolbar.Visible = 'on';
@@ -5706,6 +5929,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
                 % disable crop buttons
                 app.CropButton.Enable = 'off';
+                app.AutoCropButton.Visible = 'off';
                 app.CropButton_2.Enable = 'off';
                 app.CropButton_3.Enable = 'off';
                 app.FramesToUse.Enable = 'off';
@@ -5754,6 +5978,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
                 % disable crop buttons
                 app.CropButton.Enable = 'off';
+                app.AutoCropButton.Visible = 'off';
                 app.CropButton_2.Enable = 'off';
                 app.CropButton_3.Enable = 'off';
                 app.FramesToUse.Enable = 'off';
@@ -5823,6 +6048,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
                 % disable crop buttons
                 app.CropButton.Enable = 'off';
+                app.AutoCropButton.Visible = 'off';
                 app.CropButton_2.Enable = 'off';
                 app.CropButton_3.Enable = 'off';
                 app.FramesToUse.Enable = 'off';
@@ -6048,48 +6274,51 @@ classdef FlowProcessing < matlab.apps.AppBase
             end
         end
 
-        % Button pushed function: InterpolateData
-        function InterpolateDataButtonPushed(app, ~)
-            interpRes = interpolateInputs(app.pixdim);
+        % Button pushed function: AutoCropButton
+        function AutoCropButtonPushed(app, ~)
+            % Crop all data (as 'Finished Cropping' does) to the bounding box of
+            % the segmentation plus a border of 1 voxel.
+            if app.isRawDataCropped, return, end
 
-            % determine interpolation 3D matrix size
+            % segmentation to crop around: the loaded one (any mask / time frame),
+            % or the (manually updated) automatic one
             if app.isSegmentationLoaded
-                [app.res, app.MAG, app.v, app.aorta_seg] = interpolateData(interpRes, app.pixdim, app.MAG, app.v, app.aorta_seg);
+                seg = any(app.aorta_seg ~= 0, 4);
             else
-                [app.res, app.MAG, app.v] = interpolateData(interpRes, app.pixdim, app.MAG, app.v);
+                seg = app.segment ~= 0;
             end
-            app.vMean = mean(app.v,5);
-            app.isInterpolated = 1;
-            app.pixdim = [interpRes interpRes interpRes];
-            app.pathlineInterp = [];  % invalidate 4D interpolant cache
+            idx = find(seg);
+            if isempty(idx)
+                uialert(app.FlowProcessingUIFigure, 'The segmentation is empty, there is nothing to crop around.', 'Auto-crop');
+                return
+            end
+            sz = size(seg); sz(end+1:3) = 1;
+            [ix, iy, iz] = ind2sub(sz, idx);
+            lo = max([min(ix) min(iy) min(iz)] - 1, 1);
+            hi = min([max(ix) max(iy) max(iz)] + 1, sz(1:3));
 
-            % add to infoTable
-            app.ScanInfoTable.Data = cat(1, app.ScanInfoTable.Data,...
-                cat(2,cellstr(['*' num2str(app.res(1)) ' x ' num2str(app.res(2)) ' x ' num2str(app.res(3))]),...
-                cellstr(['*' num2str(interpRes) ' x ' num2str(interpRes) ' x ' num2str(interpRes)]),...
-                cellstr('*interpolated'),cellstr(''), cellstr('')));
+            % box mask (within any crop that was already drawn)
+            box = zeros(size(app.mask));
+            box(lo(1):hi(1), lo(2):hi(2), lo(3):hi(3)) = 1;
+            app.mask = app.mask .* box;
 
-            % recalculate app.angio and app.segment
-            [~, app.angio] = calc_angio(app.MAG, app.v, app.VENC);
+            % crop info
+            [mx, my, mz] = ind2sub(size(app.mask), find(app.mask));
+            app.CropInfoTable.Data{1,1} = [num2str(min(mx)) ' to ' num2str(max(mx))];
+            app.CropInfoTable.Data{2,1} = [num2str(min(my)) ' to ' num2str(max(my))];
+            app.CropInfoTable.Data{3,1} = [num2str(min(mz)) ' to ' num2str(max(mz))];
 
-            % initialize the mask again
-            app.mask = ones(size(app.angio));
-
-            normed_MIP = app.angio./max(app.angio(:));
-            % fit a Gaussian to non-zero elements to determine threshold
-            [muhat,sigmahat] = norm_fit(normed_MIP(:));
-
-            app.segment = zeros(size(app.angio));
-            app.segment(normed_MIP>muhat+2*sigmahat) = 1;
-
-            app.segment = bwareaopen(app.segment,round(sum(app.segment(:)).*0.005),6); %The value at the end of the commnad in the minimum area of each segment to keep
-            app.segment = imfill(app.segment,18,'holes'); % Fill in holes created by slow flow on the inside of vessels
-            app.segment = single(app.segment);
+            % crop the data, then disable all other crop options
+            app = cropRawData(app);
+            app.isRawDataCropped = 1;
+            app.CropButton.Enable = 'off';
+            app.AutoCropButton.Visible = 'off';
+            app.CropButton_2.Enable = 'off';
+            app.CropButton_3.Enable = 'off';
+            app.FinishedCroppingButton.Enable = 'off';
+            app.FramesToUse.Enable = 'off';
 
             View3DSegmentation(app);
-            m_xstart = 1; m_ystart = 1; m_zstart = 1;
-            m_xstop = app.res(1); m_ystop = app.res(2); m_zstop = app.res(3);
-
             updateMIPs(app);
         end
 
@@ -6317,6 +6546,10 @@ classdef FlowProcessing < matlab.apps.AppBase
             m_xstop = app.res(1); m_ystop = app.res(2); m_zstop = app.res(3);
 
             updateMIPs(app);
+
+            if ~app.isRawDataCropped
+                app.AutoCropButton.Visible = 'on';      % crop the data around the updated segmentation
+            end
         end
     end
 
@@ -6442,15 +6675,15 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.FramesToUse.Enable = 'off';
             app.FramesToUse.Position = [411 1 150 22];
 
-            % Create InterpolateData
-            app.InterpolateData = uibutton(app.LoadDataPanel, 'push');
-            app.InterpolateData.ButtonPushedFcn = createCallbackFcn(app, @InterpolateDataButtonPushed, true);
-            app.InterpolateData.FontName = 'SansSerif';
-            app.InterpolateData.FontSize = 16;
-            app.InterpolateData.Enable = 'off';
-            app.InterpolateData.Tooltip = {'interpolate to isotropic resolution'};
-            app.InterpolateData.Position = [346 108 213 28];
-            app.InterpolateData.Text = 'Interpolate Data';
+            % Create AutoCropButton
+            app.AutoCropButton = uibutton(app.LoadDataPanel, 'push');
+            app.AutoCropButton.ButtonPushedFcn = createCallbackFcn(app, @AutoCropButtonPushed, true);
+            app.AutoCropButton.FontName = 'SansSerif';
+            app.AutoCropButton.FontSize = 16;
+            app.AutoCropButton.Tooltip = {'crop all data to the segmentation, with a 1 voxel border (disables the other crop buttons)'};
+            app.AutoCropButton.Position = [346 108 213 28];
+            app.AutoCropButton.Text = 'Auto-crop Data';
+            app.AutoCropButton.Visible = 'off';
 
             % Create CropPanel
             app.CropPanel = uipanel(app.LoadingandPreprocessingTab);
@@ -6768,15 +7001,15 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.ProcessingPanel.FontSize = 16;
             app.ProcessingPanel.Position = [1 1 617 60];
 
-            % Create PulseWaveVelocityPushButton
-            app.PulseWaveVelocityPushButton = uibutton(app.ProcessingPanel, 'push');
-            app.PulseWaveVelocityPushButton.ButtonPushedFcn = createCallbackFcn(app, @PulseWaveVelocityPushButtonButtonPushed, true);
-            app.PulseWaveVelocityPushButton.IconAlignment = 'center';
-            app.PulseWaveVelocityPushButton.FontName = 'SansSerif';
-            app.PulseWaveVelocityPushButton.FontSize = 16;
-            app.PulseWaveVelocityPushButton.Tooltip = {'calculate segmentation centerline for flow/PWV measurement'};
-            app.PulseWaveVelocityPushButton.Position = [355 6 187 28];
-            app.PulseWaveVelocityPushButton.Text = 'Pulse Wave Velocity';
+            % Create FlowPushButton
+            app.FlowPushButton = uibutton(app.ProcessingPanel, 'push');
+            app.FlowPushButton.ButtonPushedFcn = createCallbackFcn(app, @FlowPushButtonButtonPushed, true);
+            app.FlowPushButton.IconAlignment = 'left';
+            app.FlowPushButton.FontName = 'SansSerif';
+            app.FlowPushButton.FontSize = 16;
+            app.FlowPushButton.Tooltip = {'extract centerlines, calculate flows'};
+            app.FlowPushButton.Position = [355 6 187 28];
+            app.FlowPushButton.Text = 'Flow';
 
             % Create MapsPushButton
             app.MapsPushButton = uibutton(app.ProcessingPanel, 'push');
@@ -6943,7 +7176,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.MapGroup.FontName = 'SansSerif';
             app.MapGroup.FontWeight = 'bold';
             app.MapGroup.FontSize = 16;
-            app.MapGroup.Position = [480 18 475 702];
+            app.MapGroup.Position = [538 18 535 702];
 
             % Create MapPlot
             app.MapPlot = uiaxes(app.MapGroup);
@@ -6954,7 +7187,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.MapPlot.YColor = 'none';
             app.MapPlot.YTick = [];
             app.MapPlot.FontSize = 14;
-            app.MapPlot.Position = [1 0 475 669];
+            app.MapPlot.Position = [1 0 535 669];
 
             % Create VisualizationGroup
             app.VisualizationGroup = uipanel(app.Maps);
@@ -6965,7 +7198,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.VisualizationGroup.FontName = 'SansSerif';
             app.VisualizationGroup.FontWeight = 'bold';
             app.VisualizationGroup.FontSize = 16;
-            app.VisualizationGroup.Position = [1 18 475 702];
+            app.VisualizationGroup.Position = [1 18 535 702];
 
             % Create VisTypeDropDown
             app.VisTypeDropDown = uidropdown(app.Maps);
@@ -7003,7 +7236,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.VisualizationPlot.YColor = 'none';
             app.VisualizationPlot.YTick = [];
             app.VisualizationPlot.FontSize = 14;
-            app.VisualizationPlot.Position = [1 0 475 669];
+            app.VisualizationPlot.Position = [1 0 535 669];
 
             % Create TimeframeSpinnerLabel
             app.TimeframeSpinnerLabel = uilabel(app.Maps);
@@ -7011,7 +7244,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.TimeframeSpinnerLabel.FontName = 'SansSerif';
             app.TimeframeSpinnerLabel.FontSize = 12;
             app.TimeframeSpinnerLabel.Enable = 'off';
-            app.TimeframeSpinnerLabel.Position = [360 700 66 22];
+            app.TimeframeSpinnerLabel.Position = [420 700 66 22];
             app.TimeframeSpinnerLabel.Text = 'Time frame';
 
             % Create TimeframeSpinner
@@ -7021,7 +7254,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.TimeframeSpinner.FontSize = 12;
             app.TimeframeSpinner.Enable = 'off';
             app.TimeframeSpinner.Tooltip = {'shortcut ''←'' or ''→'''};
-            app.TimeframeSpinner.Position = [429 700 50 22];
+            app.TimeframeSpinner.Position = [489 700 50 22];
 
             % Create SliceSpinner_2Label
             app.SliceSpinner_2Label = uilabel(app.Maps);
@@ -7030,7 +7263,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.SliceSpinner_2Label.FontSize = 12;
             app.SliceSpinner_2Label.Enable = 'off';
             app.SliceSpinner_2Label.Visible = 'off';
-            app.SliceSpinner_2Label.Position = [278 700 32 22];
+            app.SliceSpinner_2Label.Position = [338 700 32 22];
             app.SliceSpinner_2Label.Text = 'slice';
 
             % Create SliceSpinner_2
@@ -7041,7 +7274,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.SliceSpinner_2.Enable = 'off';
             app.SliceSpinner_2.Visible = 'off';
             app.SliceSpinner_2.Tooltip = {'shortcut ''↑'' or ''↓'''};
-            app.SliceSpinner_2.Position = [310 700 50 22];
+            app.SliceSpinner_2.Position = [370 700 50 22];
 
             % Create VisOptionsDropDown
             app.VisOptionsDropDown = uidropdown(app.Maps);
@@ -7056,7 +7289,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PeaksystoleEditFieldLabel.HorizontalAlignment = 'right';
             app.PeaksystoleEditFieldLabel.FontName = 'SansSerif';
             app.PeaksystoleEditFieldLabel.Enable = 'off';
-            app.PeaksystoleEditFieldLabel.Position = [1096 698 74 22];
+            app.PeaksystoleEditFieldLabel.Position = [1076 698 96 22];
             app.PeaksystoleEditFieldLabel.Text = 'peak systole';
 
             % Create PeaksystoleEditField
@@ -7065,14 +7298,14 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PeaksystoleEditField.FontName = 'SansSerif';
             app.PeaksystoleEditField.Enable = 'off';
             app.PeaksystoleEditField.Tooltip = {'the calculated peak systolic phase'};
-            app.PeaksystoleEditField.Position = [1182 697 39 22];
+            app.PeaksystoleEditField.Position = [1176 697 50 22];
 
             % Create CalculateMap
             app.CalculateMap = uibutton(app.Maps, 'push');
             app.CalculateMap.ButtonPushedFcn = createCallbackFcn(app, @CalculateMapPushed, true);
             app.CalculateMap.IconAlignment = 'center';
             app.CalculateMap.FontName = 'SansSerif';
-            app.CalculateMap.FontSize = 15;
+            app.CalculateMap.FontSize = 13;
             app.CalculateMap.Enable = 'off';
             app.CalculateMap.Tooltip = {'calculate WSS'};
             app.CalculateMap.Position = [1076 654 150 28];
@@ -7083,7 +7316,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.VisOptions.ButtonPushedFcn = createCallbackFcn(app, @VisOptionsButtonPushed, true);
             app.VisOptions.IconAlignment = 'center';
             app.VisOptions.FontName = 'SansSerif';
-            app.VisOptions.FontSize = 15;
+            app.VisOptions.FontSize = 13;
             app.VisOptions.Enable = 'off';
             app.VisOptions.Tooltip = {'open dialog for visualization settings'};
             app.VisOptions.Position = [1076 570 150 28];
@@ -7094,7 +7327,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.SaveAnimation.ButtonPushedFcn = createCallbackFcn(app, @SaveAnimationButtonPushed, true);
             app.SaveAnimation.IconAlignment = 'center';
             app.SaveAnimation.FontName = 'SansSerif';
-            app.SaveAnimation.FontSize = 15;
+            app.SaveAnimation.FontSize = 13;
             app.SaveAnimation.Enable = 'off';
             app.SaveAnimation.Tooltip = {'save animation of plots over time'};
             app.SaveAnimation.Position = [1076 528 150 28];
@@ -7117,7 +7350,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PlayButton.Interruptible = 'on';
             app.PlayButton.IconAlignment = 'center';
             app.PlayButton.FontName = 'SansSerif';
-            app.PlayButton.FontSize = 15;
+            app.PlayButton.FontSize = 13;
             app.PlayButton.Enable = 'off';
             app.PlayButton.Tooltip = {'play / pause the time frames'; 'shortcut: space bar'; 'if the viewers cannot keep up, frames are skipped'};
             app.PlayButton.Position = [1076 612 80 28];
@@ -7129,7 +7362,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PlayFPSSpinner.RoundFractionalValues = 'on';
             app.PlayFPSSpinner.ValueDisplayFormat = '%d fps';
             app.PlayFPSSpinner.FontName = 'SansSerif';
-            app.PlayFPSSpinner.FontSize = 12;
+            app.PlayFPSSpinner.FontSize = 13;
             app.PlayFPSSpinner.Enable = 'off';
             app.PlayFPSSpinner.Tooltip = {'playback speed in time frames per second'; 'MATLAB cannot redraw 3D scenes much faster;'; 'frames are skipped if it cannot keep up'};
             app.PlayFPSSpinner.Position = [1160 615 66 22];
@@ -7140,7 +7373,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.MapROIanalysis.ButtonPushedFcn = createCallbackFcn(app, @MapROIanalysisPushed, true);
             app.MapROIanalysis.IconAlignment = 'center';
             app.MapROIanalysis.FontName = 'SansSerif';
-            app.MapROIanalysis.FontSize = 15;
+            app.MapROIanalysis.FontSize = 13;
             app.MapROIanalysis.Enable = 'off';
             app.MapROIanalysis.Tooltip = {'draw ROI in map and save results'};
             app.MapROIanalysis.Position = [1076 402 150 28];
@@ -7151,7 +7384,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.MapVolumetricanalysis.ButtonPushedFcn = createCallbackFcn(app, @MapVolumetricanalysisPushed, true);
             app.MapVolumetricanalysis.IconAlignment = 'center';
             app.MapVolumetricanalysis.FontName = 'SansSerif';
-            app.MapVolumetricanalysis.FontSize = 15;
+            app.MapVolumetricanalysis.FontSize = 13;
             app.MapVolumetricanalysis.Enable = 'off';
             app.MapVolumetricanalysis.Tooltip = {'draw ROI in map and save results'};
             app.MapVolumetricanalysis.Position = [1076 360 150 28];
@@ -7162,9 +7395,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.ResetRotation_2.ButtonPushedFcn = createCallbackFcn(app, @ResetRotation_2ButtonPushed, true);
             app.ResetRotation_2.IconAlignment = 'center';
             app.ResetRotation_2.FontName = 'SansSerif';
-            app.ResetRotation_2.FontSize = 16;
+            app.ResetRotation_2.FontSize = 13;
             app.ResetRotation_2.Tooltip = {'Reset view (rotation and zoom)'; 'drag the 3D view to rotate, scroll to zoom, middle-button drag to pan'; 'shortcut ''r'''};
-            app.ResetRotation_2.Position = [1126 11 100 28];
+            app.ResetRotation_2.Position = [1076 11 150 28];
             app.ResetRotation_2.Text = 'Reset view';
 
             % Create MapType
@@ -7174,7 +7407,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.MapType.Tooltip = {'select map to view'};
             app.MapType.FontName = 'ZapfDingbats';
             app.MapType.FontSize = 14;
-            app.MapType.Position = [481 700 144 22];
+            app.MapType.Position = [541 700 144 22];
             app.MapType.Value = 'None';
 
             % Create MapTime
@@ -7184,7 +7417,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.MapTime.Tooltip = {'select to visualize map over time mean/max'};
             app.MapTime.FontName = 'ZapfDingbats';
             app.MapTime.FontSize = 14;
-            app.MapTime.Position = [897 700 144 22];
+            app.MapTime.Position = [929 700 144 22];
             app.MapTime.Value = 'time-resolved';
 
             % Create flipvx
@@ -7193,8 +7426,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.flipvx.Tooltip = {'flip velocity X direction (if vectors look wrong)'};
             app.flipvx.Text = 'Flip vx';
             app.flipvx.FontName = 'SansSerif';
-            app.flipvx.FontSize = 16;
-            app.flipvx.Position = [1162 270 68 22];
+            app.flipvx.FontSize = 14;
+            app.flipvx.Position = [1076 270 100 22];
 
             % Create flipvy
             app.flipvy = uicheckbox(app.Maps);
@@ -7202,8 +7435,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.flipvy.Tooltip = {'flip velocity Y direction (if vectors look wrong)'};
             app.flipvy.Text = 'Flip vy';
             app.flipvy.FontName = 'SansSerif';
-            app.flipvy.FontSize = 16;
-            app.flipvy.Position = [1162 247 68 22];
+            app.flipvy.FontSize = 14;
+            app.flipvy.Position = [1076 248 100 22];
 
             % Create flipvz
             app.flipvz = uicheckbox(app.Maps);
@@ -7211,8 +7444,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.flipvz.Tooltip = {'flip velocity Z direction (if vectors look wrong)'};
             app.flipvz.Text = 'Flip vz';
             app.flipvz.FontName = 'SansSerif';
-            app.flipvz.FontSize = 16;
-            app.flipvz.Position = [1162 225 68 22];
+            app.flipvz.FontSize = 14;
+            app.flipvz.Position = [1076 226 100 22];
 
             % Create QuickviewPanel
             app.QuickviewPanel = uipanel(app.Maps);
@@ -7221,15 +7454,15 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.QuickviewPanel.Title = 'Quick view';
             app.QuickviewPanel.BackgroundColor = [1 1 1];
             app.QuickviewPanel.FontName = 'SansSerif';
-            app.QuickviewPanel.FontSize = 16;
-            app.QuickviewPanel.Position = [991 139 235 65];
+            app.QuickviewPanel.FontSize = 14;
+            app.QuickviewPanel.Position = [1076 70 150 145];
 
             % Create AxialButton
             app.AxialButton = uibutton(app.QuickviewPanel, 'push');
             app.AxialButton.ButtonPushedFcn = createCallbackFcn(app, @AxialButtonPushed, true);
             app.AxialButton.IconAlignment = 'center';
             app.AxialButton.FontName = 'SansSerif';
-            app.AxialButton.Position = [8 8 60 28];
+            app.AxialButton.Position = [25 80 100 28];
             app.AxialButton.Text = 'Axial';
 
             % Create SagittalButton
@@ -7237,7 +7470,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.SagittalButton.ButtonPushedFcn = createCallbackFcn(app, @SagittalButtonPushed, true);
             app.SagittalButton.IconAlignment = 'center';
             app.SagittalButton.FontName = 'SansSerif';
-            app.SagittalButton.Position = [87 8 60 28];
+            app.SagittalButton.Position = [25 44 100 28];
             app.SagittalButton.Text = 'Sagittal';
 
             % Create CoronalButton
@@ -7245,7 +7478,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.CoronalButton.ButtonPushedFcn = createCallbackFcn(app, @CoronalButtonPushed, true);
             app.CoronalButton.IconAlignment = 'center';
             app.CoronalButton.FontName = 'SansSerif';
-            app.CoronalButton.Position = [166 8 60 28];
+            app.CoronalButton.Position = [25 8 100 28];
             app.CoronalButton.Text = 'Coronal';
 
             % Create FlowandPulseWaveVelocityTab
@@ -7314,6 +7547,16 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.ResetFlowRotationButton.Tooltip = {'Reset view (rotation and zoom)'; 'drag the 3D view to rotate, scroll to zoom, middle-button drag to pan'; 'shortcut ''r'''};
             app.ResetFlowRotationButton.Position = [2 5 92 28];
             app.ResetFlowRotationButton.Text = 'Reset view';
+
+            % Create UpdatePlaneButton (shown once a centerline point has been clicked)
+            app.UpdatePlaneButton = uibutton(app.SegmentationAndCenterline, 'push');
+            app.UpdatePlaneButton.ButtonPushedFcn = createCallbackFcn(app, @UpdatePlaneButtonPushed, true);
+            app.UpdatePlaneButton.FontName = 'SansSerif';
+            app.UpdatePlaneButton.FontSize = 14;
+            app.UpdatePlaneButton.Tooltip = {'Adjust the plane orientation and contour at the inspected point'};
+            app.UpdatePlaneButton.Position = [291 636 160 30];
+            app.UpdatePlaneButton.Text = 'Update plane/contour';
+            app.UpdatePlaneButton.Visible = 'off';
 
             % Create Reset3DviewButton
             app.Reset3DviewButton = uibutton(app.SegmentationAndCenterline, 'push');

@@ -73,7 +73,7 @@ classdef VisOptionsDialog < matlab.apps.AppBase
             app.CallingApp = mainapp;
 
             % try to move just to the left of the FlowProcessing tool,
-            % otherwise set to bottom left
+            % otherwise set to lower left
             pos = app.CallingApp.FlowProcessingUIFigure.Position;
             newPos = app.VisOptionsDialogUIFigure.Position(3:4) - pos(1:2);
             if newPos(1)<0 || newPos(2)<44
@@ -209,13 +209,13 @@ classdef VisOptionsDialog < matlab.apps.AppBase
             cbarLoc = app.LocationDropDown.Value;
             pos = get(currCbar,'position');
             switch cbarLoc
-                case 'bottom-left'
+                case 'lower-left'
                     pos = [0.01 0.02 pos(3) 0.2];
                 case 'mid-left'
                     pos = [0.01 0.41 pos(3) 0.2];
                 case 'upper-left'
                     pos = [0.01 0.75 pos(3) 0.2];
-                case 'bottom-right'
+                case 'lower-right'
                     pos = [0.99-pos(3) 0.02 pos(3) 0.2];
                 case 'mid-right'
                     pos = [0.99-pos(3) 0.41 pos(3) 0.2];
@@ -279,13 +279,13 @@ classdef VisOptionsDialog < matlab.apps.AppBase
             cbarLoc = app.LocationDropDown_2.Value;
             pos = get(currCbar,'position');
             switch cbarLoc
-                case 'bottom-left'
+                case 'lower-left'
                     pos = [0.01 0.02 pos(3) 0.2];
                 case 'mid-left'
                     pos = [0.01 0.41 pos(3) 0.2];
                 case 'upper-left'
                     pos = [0.01 0.75 pos(3) 0.2];
-                case 'bottom-right'
+                case 'lower-right'
                     pos = [0.99-pos(3) 0.02 pos(3) 0.2];
                 case 'mid-right'
                     pos = [0.99-pos(3) 0.41 pos(3) 0.2];
@@ -304,6 +304,7 @@ classdef VisOptionsDialog < matlab.apps.AppBase
             else
                 cmap = feval(app.ColormapDropDown_2.Value, 256);
             end
+            cmap(1,:) = visColor(app.backgroundDropDown_2.Value);   % lowest colour = background (as in viewMap)
             colormap(app.CallingApp.MapPlot,cmap);
         end
 
@@ -340,9 +341,15 @@ classdef VisOptionsDialog < matlab.apps.AppBase
 
         % Value changed function: backgroundDropDown_2
         function backgroundDropDown_2ValueChanged(app, event)
+            if ~app.callingAppValid(), return; end
             backgroundC = visColor(app.backgroundDropDown_2.Value);
             app.CallingApp.MapGroup.BackgroundColor = backgroundC;
-
+            % pixels outside of the segmentation show the axes colour; the lowest colour of the
+            % map's colormap is the background too (as set in viewMap)
+            app.CallingApp.MapPlot.Color = backgroundC;
+            cmap = colormap(app.CallingApp.MapPlot);
+            cmap(1,:) = backgroundC;
+            colormap(app.CallingApp.MapPlot, cmap);
         end
     end
 
@@ -587,11 +594,11 @@ classdef VisOptionsDialog < matlab.apps.AppBase
 
             % Create LocationDropDown
             app.LocationDropDown = uidropdown(app.VisPlotPanel);
-            app.LocationDropDown.Items = {'bottom-left', 'mid-left', 'upper-left', 'bottom-right', 'mid-right', 'upper-right'};
+            app.LocationDropDown.Items = {'lower-left', 'mid-left', 'upper-left', 'lower-right', 'mid-right', 'upper-right'};
             app.LocationDropDown.ValueChangedFcn = createCallbackFcn(app, @LocationDropDownValueChanged, true);
             app.LocationDropDown.FontName = 'SansSerif';
             app.LocationDropDown.Position = [73 29 110 22];
-            app.LocationDropDown.Value = 'bottom-left';
+            app.LocationDropDown.Value = 'lower-left';
 
             % Create ColormapDropDownLabel
             app.ColormapDropDownLabel = uilabel(app.VisPlotPanel);
@@ -691,11 +698,11 @@ classdef VisOptionsDialog < matlab.apps.AppBase
 
             % Create LocationDropDown_2
             app.LocationDropDown_2 = uidropdown(app.MapPlotPanel);
-            app.LocationDropDown_2.Items = {'bottom-left', 'mid-left', 'upper-left', 'bottom-right', 'mid-right', 'upper-right'};
+            app.LocationDropDown_2.Items = {'lower-left', 'mid-left', 'upper-left', 'lower-right', 'mid-right', 'upper-right'};
             app.LocationDropDown_2.ValueChangedFcn = createCallbackFcn(app, @LocationDropDown_2ValueChanged, true);
             app.LocationDropDown_2.FontName = 'SansSerif';
             app.LocationDropDown_2.Position = [74 31 110 22];
-            app.LocationDropDown_2.Value = 'bottom-left';
+            app.LocationDropDown_2.Value = 'lower-left';
 
             % Create ColormapDropDown_2Label
             app.ColormapDropDown_2Label = uilabel(app.MapPlotPanel);

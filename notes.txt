@@ -1,3 +1,3 @@
 To do:
-- save graphics/memory visualization with pre-calculated and save variables?
 - segmentation vectors with magnitude background
+- adjust individual planes, select individual planes along centerline

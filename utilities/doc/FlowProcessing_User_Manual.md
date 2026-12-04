@@ -352,6 +352,10 @@ The time frame is set with the slider or with the left/right arrow keys.
 - running `Check centerline, calculate flow` again recalculates all points, and discards edits made here
 - the contour from a hand edit is a fixed region: for data with a time-resolved segmentation it replaces the segmentation in the frames that you edited
 
+<img src="plane_gizmo.png?raw=true" width="450px">
+
+<img src="contour_update.png?raw=true" width="600">
+
 ### PWV calculation  <a name="pwv-calculation"></a>
 For the subset of PWV points selected, PWV can be calculated using the `Calculate PWV` button. This calculation will use the dropdown menu selected calculation method. The following is an overview of available methods:
 - [Wavelet](https://jcmr-online.biomedcentral.com/articles/10.1186/s12968-015-0164-7): wavelet cross-spectrum analysis to find waveform delays

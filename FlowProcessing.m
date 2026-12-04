@@ -2748,7 +2748,6 @@ classdef FlowProcessing < matlab.apps.AppBase
 
             updateMIPs(app);
 
-            clc;
             disp('View 3D Vasculature')
 
             normed_MIP = app.angio./max(app.angio(:));
@@ -6103,7 +6102,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             sl = app.SliceSpinner.Value;
             tf = app.TimeframeSpinner_3.Value;
 
-            currSeg = app.getCurrentSeg(t);
+            currSeg = app.getCurrentSeg();
             tmpV = app.v(:,:,:,:,tf-1:tf).*repmat(currSeg, [1 1 1 3 2]);
             tmpV = squeeze(tmpV(:,:,sl,:,:));
             venc = app.VENC;

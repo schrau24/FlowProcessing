@@ -12,7 +12,7 @@ function [area, flow, meanV] = maskFlow(vT, mask, data)
 
 nf = data.nframes;
 r  = data.planeWidth;
-InterpVals = 3;
+InterpVals = planeInterpVals();
 
 vox    = mean(data.pixdim) / 10;
 pxArea = (vox * (2*r + 1) / (2*r*InterpVals + 1))^2;

@@ -1,3 +1,0 @@
-To do:
-- segmentation vectors with magnitude background
-- adjust individual planes, select individual planes along centerline

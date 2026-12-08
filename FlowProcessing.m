@@ -1736,7 +1736,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
                     % Retrieve the stored plane geometry for selected points
                     nPlanePx = size(app.contourCoords.x, 2);
-                    Side     = app.contourCoords.planeWidth * 3;   % InterpVals=3 inside params_timeResolved
+                    Side     = app.contourCoords.planeWidth * planeInterpVals();   % same factor as params_timeResolved
                     width    = Side*2+1;
 
                     L = []; xcoor_grid = []; ycoor_grid = []; zcoor_grid = [];
@@ -1748,10 +1748,11 @@ classdef FlowProcessing < matlab.apps.AppBase
                         y_plane = double(app.contourCoords.x(ii,:));   % cols
                         z_plane = double(app.contourCoords.z(ii,:));   % slices
 
+                        % arrows at the native voxel spacing (the plane pixels are
+                        % planeInterpVals() times finer than the data)
                         seg_plane = app.contours(ii,:,1);
-                        maskPx = find(seg_plane > 0.5);
+                        maskPx = planeSeedPixels(seg_plane, app.contourCoords.planeWidth, subsample);
                         if isempty(maskPx), continue; end
-                        maskPx = maskPx(1:subsample:end);
 
                         xcoor_grid = cat(1, xcoor_grid, x_plane(maskPx)' * app.pixdim(1));
                         ycoor_grid = cat(1, ycoor_grid, y_plane(maskPx)' * app.pixdim(2));
@@ -2748,6 +2749,7 @@ classdef FlowProcessing < matlab.apps.AppBase
 
             updateMIPs(app);
 
+            clc;
             disp('View 3D Vasculature')
 
             normed_MIP = app.angio./max(app.angio(:));
@@ -6102,7 +6104,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             sl = app.SliceSpinner.Value;
             tf = app.TimeframeSpinner_3.Value;
 
-            currSeg = app.getCurrentSeg();
+            currSeg = app.getCurrentSeg(t);
             tmpV = app.v(:,:,:,:,tf-1:tf).*repmat(currSeg, [1 1 1 3 2]);
             tmpV = squeeze(tmpV(:,:,sl,:,:));
             venc = app.VENC;
@@ -6628,7 +6630,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.LoadSegmentationButton.ButtonPushedFcn = createCallbackFcn(app, @LoadSegmentationButtonPushed, true);
             app.LoadSegmentationButton.FontName = 'SansSerif';
             app.LoadSegmentationButton.FontSize = 16;
-            app.LoadSegmentationButton.Tooltip = {'choose folder with segmentation dicoms (from nnUNET or Mimics)'};
+            app.LoadSegmentationButton.Tooltip = {'choose folder with segmentation dicoms (from nnUNET or 3DSlicer)'};
             app.LoadSegmentationButton.Position = [68 107 213 28];
             app.LoadSegmentationButton.Text = 'Load Segmentation';
 

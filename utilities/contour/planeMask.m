@@ -14,7 +14,7 @@ function [mask, area] = planeMask(P, data, maskOverride)
 W  = size(P.angio, 1);
 nf = data.nframes;
 r  = data.planeWidth;
-InterpVals = 3;
+InterpVals = planeInterpVals();
 
 if nargin >= 3 && ~isempty(maskOverride)
     mask = double(maskOverride);

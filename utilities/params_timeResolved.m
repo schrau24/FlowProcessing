@@ -20,7 +20,7 @@ V3 = cross(Tangent_V,V2);
 
 % Get the full tangent plane for all the points
 r = planeWidth; %Size of plane to select from non interpolated data is r*2+1
-InterpVals = 3; % Choose the interpolation between points
+InterpVals = planeInterpVals(); % Plane pixels are 1/InterpVals voxel apart (set in planeInterpVals.m)
 Side = r*InterpVals; % Creates the correct number of points for interpolation
 width = Side.*2+1; %width of plane in pixels
 Mid = zeros(length(branchActual),1);

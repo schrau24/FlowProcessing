@@ -2,81 +2,71 @@ function [nframes, res, fov, pixdim, timeres, v, MAG, magWeightVel, angio, vMean
     loadPARREC(directory, filename)
 % Get and load input directory
 
-fBase = filename(1:end-5);
-
 warning('off','all');
-% find all reconstructions in the same folder
-files = dir([directory, fBase, '*.par']);
-% quickly load in headers to parse data type
-keepPar = zeros(size(files));
-delayedReconFlag = 0;
-for ii = 1:length(files)
-    [~,h] = readrec_V4_2(fullfile(files(ii).folder,files(ii).name),0,'quiet','par');
-    if unique(h.tbl(:,5)) == 0  % we only have type = MAG
-        if sum(unique(h.tbl(:,6)) == [2;4]) == 2    % we have magnitude and pcmra, this is a delayed recon
-            delayedReconFlag = 1; keepPar(ii) = 2;
-        end
-    else
-        keepPar(ii) = 1;
-    end
-end
+cleanupWarnings = onCleanup(@() warning('on','all'));   % also when an error is thrown below
+% Which kind of export is this? (parrecFindScan)
+%   standard recon: three files ending in 1, 2, 3 (readout, phase, slice), each with magnitude + phase
+%   delayed recon : one file for the magnitude and one per velocity direction (RL, AP, FH); they are
+%                   found from the headers of the .par files in the folder, not from the file names
+[delayedReconFlag, scan] = parrecFindScan(directory, filename);
+fBase = scan.fBase;
 
 %% grab each parrec and save corresponding data
 disp('Loading data')
 if delayedReconFlag
     hv = cell(1,3);     % header of the velocity file encoding RL, AP, FH (order of the header triplet)
-    for ii = 1:length(files)
-        if keepPar(ii) > 0
-            if keepPar(ii) == 2
-                PARRECFILE = fullfile(directory,files(ii).name);
-                [IMG,h1] = readrec_V4_2(PARRECFILE, delayedReconFlag);
-                MAG = double(squeeze(IMG(:,:,:,:,:,1,:))); clear IMG;
-            else
-                PARRECFILE = fullfile(directory,files(ii).name);
-                [IMG,h3] = readrec_V4_2(PARRECFILE, delayedReconFlag);
-                if size(IMG,6) == 2
-                    IMG = IMG(:,:,:,1,1,2,:);
-                end
-                [~,I] = max(h3.pevelocity);
-                switch I
-                    case 1  % velocity in mm/s, 1st entry of the header triplet (RL)
-                        vx = squeeze(double(IMG))*10;
-                    case 2  % 2nd entry (AP)
-                        vy = squeeze(double(IMG))*10;
-                    case 3  % 3rd entry (FH), velocity, in mm/s
-                        vz = squeeze(double(IMG))*10;
-                end
-                hv{I} = h3;
-            end
+    slotNames = {'RL','AP','FH'};
+    PARRECFILE = fullfile(directory,scan.mag);
+    [IMG,h1] = readrec_V4_2(PARRECFILE, delayedReconFlag);
+    MAG = double(squeeze(IMG(:,:,:,:,:,1,:))); clear IMG;
+    for ii = 1:numel(scan.vel)
+        PARRECFILE = fullfile(directory,scan.vel{ii});
+        [IMG,h3] = readrec_V4_2(PARRECFILE, delayedReconFlag);
+        if size(IMG,6) == 2
+            IMG = IMG(:,:,:,1,1,2,:);
         end
+        [~,I] = max(h3.pevelocity);
+        switch I
+            case 1  % velocity in mm/s, 1st entry of the header triplet (RL)
+                vx = squeeze(double(IMG))*10;
+            case 2  % 2nd entry (AP)
+                vy = squeeze(double(IMG))*10;
+            case 3  % 3rd entry (FH), velocity, in mm/s
+                vz = squeeze(double(IMG))*10;
+        end
+        hv{I} = h3;
+    end
+    if any(cellfun(@isempty,hv))
+        error('loadPARREC:delayedRecon', ...
+            'Delayed recon: the headers of %s do not encode RL, AP and FH once each.', strjoin(scan.vel,', '));
     end
 else
-    PARRECFILE = fullfile(directory,[fBase, '1.rec']);
+    PARRECFILE = fullfile(directory,[fBase, '1', scan.ext]);
     [IMG,h1] = readrec_V4_2(PARRECFILE, 0);
     IMG = single(IMG);
     % this is the readout direction
     vx = squeeze(IMG(:,:,:,:,:,2,:));
     mag1 = squeeze(IMG(:,:,:,:,:,1,:)); clear IMG;
 
-    PARRECFILE = fullfile(directory,[fBase, '2.rec']);
+    PARRECFILE = fullfile(directory,[fBase, '2', scan.ext]);
     [IMG,h2] = readrec_V4_2(PARRECFILE, 0);
     IMG = single(IMG);
     % this is the phase direction
     vy = squeeze(IMG(:,:,:,:,:,2,:));
     mag2 = squeeze(IMG(:,:,:,:,:,1,:)); clear IMG;
 
-    PARRECFILE = fullfile(directory,[fBase, '3.rec']);
+    PARRECFILE = fullfile(directory,[fBase, '3', scan.ext]);
     [IMG,h3] = readrec_V4_2(PARRECFILE, 0 );
     IMG = single(IMG);
     % this is the slice direction
     vz = squeeze(IMG(:,:,:,:,:,2,:));
     mag3 = squeeze(IMG(:,:,:,:,:,1,:)); clear IMG;
-    warning('on','all');
 
     MAG = double(mean(cat(5,mag1,mag2,mag3),5));
     clear mag1 mag2 mag3
     vx = double(vx); vy = double(vy); vz = double(vz);
 end
+warning('on','all');
 
 nframes = h3.nphases;                                       % number of reconstructed frames
 timeres = max(h3.tbl(:,h3.tblcols.ttime))/nframes;          % temporal resolution, in ms
@@ -302,3 +292,129 @@ switch h3.tbl(1,26)
         angulations = [angulations(2) angulations(3) angulations(1)];                  % fh, rl, ap
         if ~strcmp('RL',phasedir), angulations = [angulations(2) angulations(1) angulations(3)]; end
 end
+%% ------------------------------------------------------------------------
+function [delayed, scan] = parrecFindScan(directory, filename)
+% Standard or delayed recon, and which files belong to the selected one.
+%
+% Standard recon (MRecon): three files ending in 1, 2, 3 (readout, phase, slice). The
+%   headers of these files carry no identity (every scan says acquisition 1, recon 1), so
+%   the names decide: the selected name ends in 1/2/3 and the files ending in 1, 2 and 3 exist.
+% Delayed recon (gtpackn-go): one file with the magnitude and one per velocity direction
+%   (RL, AP, FH), names like <scan>_3_MAG_ZFV4, <scan>_4_FH_ZFV4, ... The names are not relied
+%   on to find the files: the headers of all .par files in the folder are read. A file is
+%     magnitude : only magnitude images (type 0), scanning sequence 2 and 4
+%     velocity  : phase images (type 3); the entry of 'Phase encoding velocity' that is not
+%                 zero gives the direction (1 = RL, 2 = AP, 3 = FH)
+%   and belongs to the selected file if patient, examination time and acquisition number are
+%   the same. If the folder holds more than one set (e.g. ..._ZFV4 and ..._CSV4 recons of one
+%   acquisition) the files closest to the selected one are taken: same name apart from the
+%   recon number and direction first, then the nearest reconstruction number.
+%
+% scan.fBase/scan.ext : standard recon, name without the final 1/2/3, and extension
+% scan.mag, scan.vel  : delayed recon, .par file of the magnitude and of RL, AP, FH (in this order)
+[~, stem, ext] = fileparts(filename);
+scan = struct('fBase','', 'ext',ext, 'mag','', 'vel',{{}});
+
+ref = parrecClassify(directory, [stem '.par']);
+
+%% standard recon
+if ~strcmp(ref.class, 'mag') && ~isempty(regexp(stem, '[123]$', 'once'))
+    base = stem(1:end-1);
+    if all(arrayfun(@(k) exist(fullfile(directory, [base num2str(k) ext]), 'file') == 2, 1:3))
+        delayed = false;
+        scan.fBase = base;
+        fprintf('Standard recon: %s1/2/3%s\n', base, ext);
+        return
+    end
+end
+if ~any(strcmp(ref.class, {'mag','vel'}))
+    error('loadPARREC:notFlow', ...
+        ['%s is not recognised as 4D flow data: no magnitude-only file (delayed recon), no velocity file ' ...
+        'with phase images, and the files ending in 1, 2 and 3 of a standard recon were not all found.'], filename);
+end
+
+%% delayed recon: classify all .par files of the folder
+delayed = true;
+pars = dir(fullfile(directory, '*.par'));
+fprintf('Delayed recon: reading the headers of %d .par files in the folder\n', numel(pars));
+cand = repmat(ref, 0, 1);
+for k = 1:numel(pars)
+    [~, s] = fileparts(pars(k).name);
+    if ~exist(fullfile(directory, [s ext]), 'file'), continue, end      % needs its .rec
+    if strcmp(pars(k).name, [stem '.par'])
+        c = ref;
+    else
+        c = parrecClassify(directory, pars(k).name);
+    end
+    if any(strcmp(c.class, {'mag','vel'})) && strcmp(c.key, ref.key)
+        cand(end+1,1) = c;                                              %#ok<AGROW>
+    end
+end
+
+% pick one file for the magnitude and one for each velocity direction
+roles = {'MAG','RL','AP','FH'};
+pick = cell(1,4);  missing = {};
+for r = 1:4
+    if r == 1
+        idx = find(strcmp({cand.class}, 'mag'));
+    else
+        idx = find(strcmp({cand.class}, 'vel') & [cand.slot] == r-1);
+    end
+    if isempty(idx)
+        missing{end+1} = roles{r};                                      %#ok<AGROW>
+        continue
+    end
+    if numel(idx) > 1
+        % several sets in the folder: same name apart from number and direction, then nearest recon
+        mism = double(~strcmp({cand(idx).template}, ref.template));
+        dist = abs([cand(idx).recon] - ref.recon);  dist(isnan(dist)) = Inf;
+        [~, o] = sortrows([mism(:) dist(:) (1:numel(idx))']);
+        keep = idx(o(1));
+        others = setdiff({cand(idx).name}, cand(keep).name);
+        fprintf('  %s: using %s (also found: %s)\n', roles{r}, cand(keep).name, strjoin(others, ', '));
+        idx = keep;
+    end
+    pick{r} = cand(idx).name;
+end
+if ~isempty(missing)
+    error('loadPARREC:delayedRecon', ...
+        ['Delayed recon: no %s file found in %s for the same acquisition as %s ' ...
+        '(for a standard recon the files ending in 1, 2 and 3 are expected).'], ...
+        strjoin(missing, ', '), directory, filename);
+end
+scan.mag = pick{1};
+scan.vel = pick(2:4);
+fprintf('Delayed recon: magnitude %s, RL %s, AP %s, FH %s\n', pick{:});
+
+%% ------------------------------------------------------------------------
+function c = parrecClassify(directory, parname)
+% Read the header of one .par file and say what it is:
+%   class 'mag' (magnitude only, sequences 2 and 4), 'vel' (has phase images, slot = entry of the
+%   velocity triplet that is not zero), 'other' (anything else) or 'none' (cannot be read).
+% key    : patient, examination time and acquisition number (same for all recons of one acquisition)
+% recon  : reconstruction number, template : name without the recon number and direction tag
+c = struct('name',parname, 'class','none', 'slot',0, 'key','', 'recon',NaN, 'template','');
+try
+    [~, h] = readrec_V4_2(fullfile(directory, parname), 0, 'quiet', 'par');
+catch
+    return
+end
+if ~isstruct(h) || ~isfield(h,'tbl') || ~isfield(h,'pevelocity'), return, end
+types = unique(h.tbl(:,5));
+seqs  = unique(h.tbl(:,6));
+c.class = 'other';
+if all(types == 0) && all(ismember([2 4], seqs))
+    c.class = 'mag';
+elseif any(types == 3)
+    [~, c.slot] = max(h.pevelocity);
+    c.class = 'vel';
+end
+key = '';
+for f = {'patname','datetime','acq'}
+    if isfield(h, f{1}), key = [key '|' num2str(h.(f{1}))]; end         %#ok<AGROW>
+end
+c.key = key;
+if isfield(h,'recon'), c.recon = double(h.recon); end
+[~, stem] = fileparts(parname);
+tok = regexp(stem, '^(.*?)(?:[_\-\s]+\d+)?[_\-\s]+(?:MAG|RL|AP|FH)(?=$|[_\-\s])(.*)$', 'tokens', 'once', 'ignorecase');
+if ~isempty(tok), c.template = lower([tok{1} '|' tok{2}]); end

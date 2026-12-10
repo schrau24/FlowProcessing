@@ -277,6 +277,13 @@ classdef imtool3D_3planes < handle
             end
         end
         
+        function setNiftiExport(tool3P,fcn)
+            % fcn = @(sz) [info, perm]: nifti header for the mask that is saved (see imtool3D.niftiExportFcn)
+            for ii=1:length(tool3P.tool)
+                tool3P.tool(ii).niftiExportFcn = fcn;
+            end
+        end
+
         function setOrient(tool3P,orient)
             for ii=1:length(tool3P.tool)
                 tool3P.tool(ii).setOrient(orient);

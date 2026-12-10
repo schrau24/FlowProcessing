@@ -319,6 +319,9 @@ classdef imtool3D < handle
         RGBdecorrstretch = false;
         RGBalignhisto = false;
         label        = {''};
+        niftiExportFcn = [];    % optional @(sz) returning [info, perm]: nifti header (as from niftiinfo) and the
+                                % permutation of the voxel axes of the file relative to the array shown here.
+                                % Used by saveMask so that a saved nifti mask carries orientation and voxel size.
     end
     
     properties (Dependent = true)
@@ -2104,7 +2107,7 @@ classdef imtool3D < handle
                         if ~exist('hdr','var')
                             try
                                 FileName_niftiwrite = strrep(FileName,'.nii.gz',''); % To avoid the file being saved as '.nii.nii'
-                                niftiwrite(Mask,fullfile(PathName,FileName_niftiwrite));
+                                tool.writeNiftiMask(Mask,fullfile(PathName,FileName_niftiwrite));
                                 clear FileName_niftiwrite
                             catch
                                 err=1;
@@ -2159,6 +2162,37 @@ classdef imtool3D < handle
             end
         end
                
+        function writeNiftiMask(tool,Mask,fname)
+            % Write the mask as nifti. If niftiExportFcn is set, the nifti gets the header it returns
+            % (orientation, voxel size) and the mask is permuted back to the voxel axes of that header;
+            % otherwise (or if that fails) niftiwrite uses its default header.
+            info = []; perm = [1 2 3];
+            if ~isempty(tool.niftiExportFcn)
+                try
+                    [info,perm] = tool.niftiExportFcn(size(Mask));
+                catch err
+                    warning('imtool3D:niftiHeader','No nifti header could be built (%s): the mask is saved without orientation.',err.message);
+                    info = [];
+                end
+            end
+            if ~isempty(info)
+                try
+                    M = uint8(ipermute(Mask,perm));
+                    info.ImageSize        = size(M);
+                    info.PixelDimensions  = info.PixelDimensions(1:3);
+                    info.Datatype         = 'uint8';
+                    info.BitsPerPixel     = 8;
+                    info.MultiplicativeScaling = 1;
+                    info.AdditiveOffset   = 0;
+                    niftiwrite(M,fname,info);
+                    return
+                catch err
+                    warning('imtool3D:niftiHeader','The nifti header could not be written (%s): the mask is saved without orientation.',err.message);
+                end
+            end
+            niftiwrite(Mask,fname);
+        end
+
         function loadMask(tool,hObject,hdr)
             if exist('hObject','var') && ~isempty(hObject)
                 % unselect button to prevent activation with spacebar

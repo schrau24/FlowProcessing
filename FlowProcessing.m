@@ -186,6 +186,8 @@ classdef FlowProcessing < matlab.apps.AppBase
         segment;                    % the segmentation, updated throughout
         isSegmentationLoaded = 0;   % is the manual segmentation loaded?
         isTimeResolvedSeg = 0;      % is a time-resolved segmentation loaded?
+        segNiftiInfo = [];          % niftiinfo of the loaded nifti segmentation (carried through to the export from the manual segmentation tool)
+        segNiftiPerm = [1 2 3];     % permutation applied to the voxel axes of that nifti when it was loaded
         isCropped = 0;              % have we performed any cropping?
         mask;                       % the mask
         isRawDataCropped;           % have we cropped the raw data yet?
@@ -554,8 +556,91 @@ classdef FlowProcessing < matlab.apps.AppBase
                 perm = [1 2 3];
                 if ~isAxisAligned, perm = [2 1 3]; end
             end
-            fprintf('Nifti segmentation: voxel axes run along world axes [%s], flow data along [%s] -> permute [%s]\n', ...
-                num2str(wax), num2str(expAx), num2str(perm));
+
+            % sizes the segmentation can have: the loaded 4D flow data, its uncropped size
+            sz = double(info.ImageSize(:))';  sz = [sz ones(1,3-numel(sz))];  sz = sz(1:3);
+            targets = zeros(0,3);
+            try, targets(end+1,:) = size(app.angio,1:3); catch, end
+            try, targets(end+1,:) = double(app.res(1:3)); catch, end
+            try
+                if app.isRawDataCropped, targets(end+1,:) = size(app.mask,1:3); end
+            catch
+            end
+            fits = @(p) ~isempty(targets) && any(all(targets == sz(p), 2));
+
+            % A nifti saved without orientation (e.g. from imtool3d, which calls niftiwrite without a
+            % header) has an identity affine (1 mm voxels, no rotation or flips). Such a file holds the
+            % array exactly as it was shown, i.e. in the layout of the 4D flow data: do not permute.
+            noOrient = max(abs(T(:) - reshape(eye(3),[],1))) < 1e-6;
+            note = '';
+            if noOrient && (isempty(targets) || fits([1 2 3]))
+                perm = [1 2 3];
+                note = ' (no orientation in the nifti header, e.g. saved from imtool3d: array taken as it is)';
+            elseif ~isempty(targets) && ~fits(perm)
+                if fits([1 2 3])
+                    perm = [1 2 3];
+                    note = ' (the header order does not give the size of the 4D flow data, the array already does)';
+                else
+                    fprintf(['WARNING: nifti segmentation has size [%s]; permute [%s] gives [%s], which is not the size ' ...
+                        'of the 4D flow data ([%s]).\n'], num2str(sz), num2str(perm), num2str(sz(perm)), num2str(targets(1,:)));
+                end
+            end
+            fprintf('Nifti segmentation: voxel axes run along world axes [%s], flow data along [%s] -> permute [%s]%s\n', ...
+                num2str(wax), num2str(expAx), num2str(perm), note);
+        end
+
+        % -----------------------------------------------------------------
+        % Nifti header for a mask saved from the manual segmentation tool.
+        %   sz   : size of the mask, in the array layout of the 4D flow data
+        %   info : header for niftiwrite;  perm : permutation of the voxel axes of that file
+        %          relative to the array (the mask is written with ipermute(mask, perm))
+        % 1) A nifti segmentation was loaded and the mask still has its size: its own header is
+        %    used, the mask goes back to the voxel axes of the loaded file (same world coordinates).
+        % 2) Otherwise a header is built from the loaded data: each array dimension runs along the
+        %    axis (and in the direction) given by app.ori, with the voxel size app.pixdim, the
+        %    centre of the volume at the origin. Angulation and offcentre of the scan are not
+        %    included, so this gives orientation and voxel size but not the position in the scanner.
+        % Directions follow the NIfTI convention (+x = right, +y = anterior, +z = superior).
+        % -----------------------------------------------------------------
+        function [info, perm] = niftiExportInfo(app, sz)
+            sz = double(sz(1:3));
+            if ~isempty(app.segNiftiInfo)
+                perm = app.segNiftiPerm;
+                szFile = zeros(1,3);  szFile(perm) = sz;
+                if isequal(szFile, double(app.segNiftiInfo.ImageSize(1:3)))
+                    info = app.segNiftiInfo;
+                    return
+                end
+            end
+
+            perm = [1 2 3];
+            labs = {app.ori.vxlabel, app.ori.vylabel, app.ori.vzlabel};
+            voxel = double(app.pixdim(:))';  voxel = voxel(1:3);
+            T = eye(4);
+            for d = 1:3
+                switch upper(labs{d}(end))      % direction in which the index of this dimension increases
+                    case 'R', v = [ 1  0  0];
+                    case 'L', v = [-1  0  0];
+                    case 'A', v = [ 0  1  0];
+                    case 'P', v = [ 0 -1  0];
+                    case 'H', v = [ 0  0  1];
+                    case 'F', v = [ 0  0 -1];
+                    otherwise
+                        error('FlowProcessing:niftiExport', 'unknown orientation label %s', labs{d});
+                end
+                T(d,1:3) = voxel(d) * v;
+            end
+            T(4,1:3) = -((sz + 1) / 2) * T(1:3,1:3);      % volume centre at the origin ([i j k 1] * T, 1-based)
+
+            % start from the default header of niftiwrite and fill in the geometry
+            f = [tempname '.nii'];
+            niftiwrite(zeros(sz, 'uint8'), f);
+            info = niftiinfo(f);
+            delete(f);
+            info.PixelDimensions = voxel;
+            info.SpaceUnits      = 'Millimeter';
+            info.Transform       = affine3d(T);
+            info.TransformName   = 'Sform';
         end
 
         % -----------------------------------------------------------------
@@ -3079,6 +3164,7 @@ classdef FlowProcessing < matlab.apps.AppBase
         function LoadSegmentationButtonPushed(app, ~)
 
             app.aorta_seg = [];
+            app.segNiftiInfo = [];  app.segNiftiPerm = [1 2 3];
             currDir = pwd;
             cd(app.directory);
             % if clicked, let the user pick the directory containg the pre-segmented
@@ -3102,6 +3188,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 % 4D flow array: decide from the nifti header (see niftiPermutation)
                 info_tmp = niftiinfo(fullfile(tmp2(1).folder,tmp));
                 perm = app.niftiPermutation(info_tmp);
+                app.segNiftiInfo = info_tmp;  app.segNiftiPerm = perm;
                 if length(tmp2)==app.nframes    % we have a time-resolved segmentation!
                     fprintf('Time-resolved segmentation, loading %i segmentations...\n',length(tmp2))
                     for ii = 1:length(tmp2)
@@ -3120,7 +3207,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             elseif strncmp(tmp(end-3:end),'.nii',3)
                 app.aorta_seg = double(niftiread(fullfile(app.segDirectory,tmp)));
                 info_tmp = niftiinfo(fullfile(app.segDirectory,tmp));
-                app.aorta_seg = permute(app.aorta_seg, app.niftiPermutation(info_tmp));
+                perm = app.niftiPermutation(info_tmp);
+                app.segNiftiInfo = info_tmp;  app.segNiftiPerm = perm;
+                app.aorta_seg = permute(app.aorta_seg, perm);
             else    % the files are still dicoms but not with a dicom ending?
                 files = dir([app.segDirectory '/*IM*']);
                 % reset the aorta segmentation
@@ -6521,6 +6610,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             clear tool
             tool = imtool3D_3planes(app.angio,currSeg);
             tool.setAspectRatio(app.pixdim); % set voxel size
+            tool.setNiftiExport(@(sz) app.niftiExportInfo(sz)); % saved nifti masks get orientation and voxel size
             h = tool.getTool;
             h(1).setOrient(0); h(2).setOrient(0);  h(3).setOrient(0);
 
@@ -6630,7 +6720,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.LoadSegmentationButton.ButtonPushedFcn = createCallbackFcn(app, @LoadSegmentationButtonPushed, true);
             app.LoadSegmentationButton.FontName = 'SansSerif';
             app.LoadSegmentationButton.FontSize = 16;
-            app.LoadSegmentationButton.Tooltip = {'choose folder with segmentation dicoms (from nnUNET or 3DSlicer)'};
+            app.LoadSegmentationButton.Tooltip = {'choose folder with segmentation dicoms (from nnUNET or Mimics)'};
             app.LoadSegmentationButton.Position = [68 107 213 28];
             app.LoadSegmentationButton.Text = 'Load Segmentation';
 

@@ -1,7 +1,7 @@
 # FlowProcessing User Manual
 
 ## Information  <a name="information"></a>
-Date: November 23, 2026\
+Date: December 17, 2026\
 Author: Eric M. Schrauben, PhD\
 e.m.schrauben@amsterdamumc.nl
 
@@ -238,8 +238,9 @@ The `Visualization options` button opens a dialog with the display settings of b
 - *surface*: choose one of 'none', '3D surface' (isosurface of the angiogram) or 'segmentation surface'. Only one is shown at a time
 - *surface color* and *opacity*: color of the surface (light gray, gray, white, black, light blue, yellow, red, blue) and its transparency (0 to 1), useful to see vectors or pathlines inside of the vessel
 - *contour points* and *show planes*: for 'centerline contours', the centerline point numbers (e.g. `10:5:60`) whose contours are used as seeds, and whether to draw these planes
-- *path length (s)*: for pathlines, the duration each particle is tracked in seconds. Leave blank to track for the full cardiac cycle
-- *release frame*: for pathlines, the cardiac time frame at which particles are released (1 = start of the cycle)
+- *path length (s)*: for pathlines, the duration each particle is tracked in seconds. Leave blank to track for one full cardiac cycle. A value longer than one cardiac cycle is allowed: the flow is assumed to repeat, so the particles run on into the next cycle(s). The time frame spinner then runs past the last cardiac frame, so the longer trails can be followed (the maps keep showing the matching cardiac frame)
+- *release frame*: for pathlines, the cardiac time frame(s) at which particles are released (1 = start of the cycle). Enter a single frame (`1`), a list (`1 8 15`) or a range (`1:7:21`) to release a new set of particles at each of these frames. Leave blank to release at every frame. Each release adds a full set of particles, so many release frames combined with many seed points can be slow; raise `Subsample` or use fewer release frames if needed. Each particle is tracked for the *path length* counted from its own release
+- *interp x* (next to *show planes*): temporal interpolation factor for pathlines (1 = off, maximum 4). The velocity field is interpolated in time (periodic cubic), so a factor of *x* gives *x* times as many time frames: the particles advance in steps of 1/*x* of a frame, the time frame spinner, `Play` and `Save animation` run over *x* times as many frames, and the pathlines are smoother when few time frames were acquired. *Release frame* and the maps still refer to the measured frames, and *path length* stays in seconds. The calculation time and memory use increase with the factor
 - *orientation marker*: shows/hides the anatomical orientation marker
 - *colorbar Location*, *Colormap* (jet, parula, hot, spring, summer, autumn, winter, gray), *Text color* and *background color*: general appearance. The time frame label and spinner are automatically switched between white and black to stay readable on the chosen background
 
@@ -307,7 +308,7 @@ After `Check centerline, calculate flow` you are asked 'Is this correct?':
 The centerline is then smoothed with a spline and shown in an `Adjust spline smoothing` figure together with the cross-sectional planes (their width is set with the plane width field, in mm):
 - *Smoothing (%)*: the percentage of the original centerline points that is used to fit the spline (1 to 50, default 10). A lower value gives a smoother centerline, a higher value follows the original centerline points more closely
 - *Plane spacing*: every how many centerline points a plane is drawn (display only)
-- the rotate cursor is switched on from the start: drag in the figure to rotate the view and check that the planes are orthogonal to the centerline
+- the figure has the same mouse shortcuts as the other 3D views, to check that the planes are orthogonal to the centerline: drag with the left button to rotate, drag with the middle button (or shift + left button) to pan, use the mouse wheel to zoom, and double-click to return to the starting view
 
 Click `Accept` to start the flow calculation with the chosen smoothing, or `Cancel` to go back.
 
@@ -315,7 +316,7 @@ Click `Accept` to start the flow calculation with the chosen smoothing, or `Canc
 Resulting flow waveforms and values are shown for each centerline point. Subsets of points can be selected and shown using the PWV Points input and `Examine flow waveforms` button.
 
 ### Inspecting a centerline point  <a name="flow-click"></a>
-The 3D view of the vessel on this tab uses the same mouse controls as the other viewers (drag to rotate, scroll to zoom, middle-button drag to pan, `Reset view` button or `r` key). The 3D view is coloured with the parameter chosen in the dropdown menu (total flow in mL/cycle, peak flow, mean velocity or peak velocity).
+The 3D view of the vessel on this tab uses the same mouse controls as the other viewers (drag to rotate, scroll to zoom, middle-button drag to pan, `Reset view` button or `r` key). The 3D view is coloured with the parameter chosen in the dropdown menu (total flow in mL/cycle, peak flow, mean velocity or peak velocity). Untick `show centerline` (below the 3D view) to hide the coloured centerline, its point numbers, the colorbar and the marker of the inspected point, which gives a clean view of the vessel surface with only the saved vessels that are ticked in the `Vessels...` list. Clicking on the centerline to inspect a point is switched off while it is hidden.
 
 To inspect a single location, click (without dragging) on the vessel centerline. The nearest centerline point is then:
 - marked with a white circle in the 3D view
@@ -337,24 +338,27 @@ Once a centerline point has been clicked, an `Update plane/contour` button appea
 - the flow waveform through the plane (blue), with the stored waveform of the original plane as a dashed gray line
 - a text box with the plane normal, the angle to the original normal, the area, total flow, peak flow and mean through-plane velocity (with the stored values for comparison)
 
-The time frame is set with the slider or with the left/right arrow keys.
+The dialog opens at the peak systolic frame. The time frame is set with the slider or with the left/right arrow keys.
 
-**Rotating the plane.** The plane is shown in the 3D view as a semi-transparent square with its normal, its two in-plane axes and a ring around each axis. Drag the red ring to rotate the plane about its vertical axis, and the blue ring to rotate it about its horizontal axis (these are the vertical and horizontal axes of the images in the dialog). Dragging anywhere else rotates the 3D view as usual. When you release the mouse button, the images, the contour, the area and the flow are recalculated for the new plane; the contour of the vessel in the new plane is found in the same way as in the original flow calculation. `Reset plane` returns to the original orientation. Rotate the plane first and edit the contour afterwards: changing the plane discards contours that were edited by hand.
+**Rotating the plane.** The plane is shown in the 3D view as a semi-transparent square with its normal, its two in-plane axes and a ring around each axis. Drag the red ring to rotate the plane about its vertical axis, and the blue ring to rotate it about its horizontal axis (these are the vertical and horizontal axes of the images in the dialog). Dragging anywhere else rotates the 3D view, around the centre of the plane (not around the centre of the view), so the plane stays where it is on the screen while you look at it from other directions. Tick `view current vectors` (upper left of the 3D view, shown together with the `Update plane/contour` button) to draw the velocity vectors on the contour of the point in a single colour (magenta): they are taken at the time frame of peak flow through the contour, and while you rotate the plane they follow it, so you can check that the vectors are perpendicular to the plane. The spacing and length of the arrows follow the vis options dialog (`Subsample` and the quiver cutoff values). When you release the mouse button, the images, the contour, the area and the flow are recalculated for the new plane; the contour of the vessel in the new plane is found in the same way as in the original flow calculation. `Reset plane` returns to the original orientation. Rotate the plane first and edit the contour afterwards: changing the plane discards contours that were edited by hand.
 
 **Editing the contour.** The contour can be edited for each time frame separately, so the area may change over the cardiac cycle:
 - `Edit contour` places handles on a closed B-spline that follows the contour of the current time frame. Drag a handle in any of the four images (they all show the same contour). Double-click on the curve to add a handle there, right-click on a handle to remove it (at least 4 handles remain).
+- `Delete contour` removes the contour of the current frame and asks how to draw a new one (`Draw new contour...` does the same for a frame that still has a contour). Choose **B-spline** (default): click points around the vessel in any of the four images and double-click (or right-click) to finish, the points become the handles of a smooth closed curve; **Freehand**: press the mouse button and draw the outline (if the drag is not registered, move the pointer along the outline and click to finish); or **Circle**: press at the centre and drag outwards (or click the centre and then click the edge). `Esc` cancels the drawing. The new contour can then be refined with its B-spline handles as above. If you cancel, the frame stays without contour (zero area and flow in that frame) and `Apply` asks for confirmation
 - `Revert contour` goes back to the automatic contour in the current frame, `Revert all` in all frames
 - `Copy to all frames` uses the contour of the current frame in every frame; `Copy to next frame` copies it to the next frame and moves there, so you can go through the cardiac cycle and make small adjustments at each frame
 - time frames that were not edited keep their automatic contour
+- when you open the dialog again for a point that was edited and applied before, the hand-edited frames start with the stored (edited) contour, not with the automatic one. `Revert contour` / `Revert all` go back to the automatic contour
+- `Save as vessel...` adds the plane as it is shown in the dialog (also before pressing `Apply`) to the list of saved vessels. You are asked for a vessel name. The vessel name is added to the `Vessel` drop-down next to `Parameter` below the 3D view of the Flow tab: select a name to go back to that centerline point (it is highlighted as if you had clicked it, with its waveform and the `Update plane/contour` button). Each saved vessel keeps its name, location, plane, contour and waveforms (flow, mean velocity and area) as they were when you saved them; the saved waveform is shown as a dashed line next to the current one. Saving under an existing name replaces that vessel. The list is kept in the app state and also when the flow is calculated again (for example with another centerline): the vessels are then looked up on the new centerline (nearest point within 5 mm of the saved location). A vessel that is not on the new centerline can still be selected: its saved location, contour and waveform are shown, but it cannot be edited. Export to Excel is done from the `Vessels...` list (see below).
+
+**Several saved vessels at once.** The `Vessels...` button next to the `Vessel` drop-down opens a window with the list of saved vessels. Tick the `Show` box of a vessel to draw its contour (at the frame of peak flow) and name in its own colour in the 3D view, and its saved waveform in the same colour on the waveform plot, with a legend; tick several to compare vessels, for example the ascending and descending aorta. The waveform plot shows the flow, or the mean velocity when a velocity parameter is chosen. `Show all` / `Hide all` change all boxes. Select a row and press `Go to vessel` to jump to it (as with the drop-down), or `Delete` to remove it from the list. `Export checked to Excel...` writes all ticked vessels to one workbook, one sheet per vessel, (an existing file gets new or replaced sheets). Each sheet has a table with, for every time frame, the time (ms), flow (mL/s), mean through-plane velocity (cm/s), area (cm^2) and whether the contour is automatic or hand-edited, and next to it the summary (total flow, peak flow and its time, maximum area) and the geometry of the plane (centre, normal and in-plane axes). The ticks are kept in the app state, and the vessels stay when the flow is recalculated.
+
+**Saved vessels as sources in the Maps tab.** The ticked vessels are also the sources of the vectors, streamlines and pathlines of the Maps tab when the visualization viewer is set to `centerline contours`: they override the `contour points` of the vis options dialog (the field is disabled and its label shows how many saved vessels are used). Vectors start on the pixels of the contour of the vessel (frame 1, at the vessel's saved plane, so also its hand-edited contour and rotated plane), streamlines and pathlines are released from those pixels, and `show planes` draws the saved planes. Untick all vessels to return to the contour points. If the Maps tab is not shown when you tick a vessel, the visualization is updated when you open it. Pathlines and streamlines are recalculated every time the selection changes.
 
 **Apply / Cancel.** `Apply` stores the new plane orientation, contours, areas and flow waveform for this centerline point. The Flow tab (3D colouring, waveforms) is updated, and the new planes are used when planes or contours are shown on the Maps tab. `Cancel` (or closing the dialog) leaves everything unchanged. Note that:
 - calculated pulse wave velocity is not updated automatically: press `Calculate PWV` again after editing points
 - running `Check centerline, calculate flow` again recalculates all points, and discards edits made here
 - the contour from a hand edit is a fixed region: for data with a time-resolved segmentation it replaces the segmentation in the frames that you edited
-
-<img src="plane_gizmo.png?raw=true" width="450px">
-
-<img src="contour_update.png?raw=true" width="600">
 
 ### PWV calculation  <a name="pwv-calculation"></a>
 For the subset of PWV points selected, PWV can be calculated using the `Calculate PWV` button. This calculation will use the dropdown menu selected calculation method. The following is an overview of available methods:

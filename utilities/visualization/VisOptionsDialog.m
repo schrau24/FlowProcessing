@@ -55,6 +55,8 @@ classdef VisOptionsDialog < matlab.apps.AppBase
         PathlineLengthEditField         matlab.ui.control.EditField
         PathlineReleaseLabel            matlab.ui.control.Label
         PathlineReleaseEditField        matlab.ui.control.EditField
+        PathlineTimeInterpLabel         matlab.ui.control.Label
+        PathlineTimeInterpEditField     matlab.ui.control.EditField
     end
 
 
@@ -196,6 +198,19 @@ classdef VisOptionsDialog < matlab.apps.AppBase
 
         % Value changed function: PathlineReleaseEditField
         function PathlineReleaseEditFieldValueChanged(app, ~)
+            app.CallingApp.isPathlinesChanged.Value = 1;
+            if strcmp(app.CallingApp.VisTypeDropDown.Value, 'Pathlines')
+                updateVisualization(app.CallingApp);
+            end
+        end
+
+        % Value changed function: PathlineTimeInterpEditField
+        function PathlineTimeInterpEditFieldValueChanged(app, ~)
+            % keep the entry a whole number from 1 to 4 (anything else is corrected)
+            tf = str2double(app.PathlineTimeInterpEditField.Value);
+            if ~isfinite(tf) || tf < 1, tf = 1; end
+            app.PathlineTimeInterpEditField.Value = num2str(min(round(tf), 4));
+            % the factor is read (and the cached interpolants rebuilt) in viewPathlines
             app.CallingApp.isPathlinesChanged.Value = 1;
             if strcmp(app.CallingApp.VisTypeDropDown.Value, 'Pathlines')
                 updateVisualization(app.CallingApp);
@@ -526,7 +541,7 @@ classdef VisOptionsDialog < matlab.apps.AppBase
             app.show_planes_checkbox.FontSize = 12;
             app.show_planes_checkbox.Enable = 'off';
             app.show_planes_checkbox.Visible = 'off';
-            app.show_planes_checkbox.Position = [16 130+132+22 146 22];
+            app.show_planes_checkbox.Position = [16 130+132+22 100 22];
 
             % path length label + edit field
             app.PathlineLengthLabel = uilabel(app.VisPlotPanel);
@@ -545,7 +560,7 @@ classdef VisOptionsDialog < matlab.apps.AppBase
             app.PathlineLengthEditField.FontSize = 12;
             app.PathlineLengthEditField.Enable = 'off';
             app.PathlineLengthEditField.Visible = 'off';
-            app.PathlineLengthEditField.Tooltip = {'Duration each particle is tracked (seconds). Leave blank to track for full cardiac cycle.'};
+            app.PathlineLengthEditField.Tooltip = {'Duration each particle is tracked (seconds). Can be longer than one cardiac cycle (the flow then repeats). Leave blank to track for one full cardiac cycle.'};
             app.PathlineLengthEditField.Position = [73 130+88+22 70 22];
             app.PathlineLengthEditField.Value = '';
 
@@ -566,9 +581,32 @@ classdef VisOptionsDialog < matlab.apps.AppBase
             app.PathlineReleaseEditField.FontSize = 12;
             app.PathlineReleaseEditField.Enable = 'off';
             app.PathlineReleaseEditField.Visible = 'off';
-            app.PathlineReleaseEditField.Tooltip = {'Cardiac frame at which particles are released (1 = start of cycle). Leave blank to release at all frames.'};
+            app.PathlineReleaseEditField.Tooltip = {'Cardiac frame(s) at which particles are released: a single frame (1), a list (1 8 15) or a range (1:7:21). Leave blank to release at every frame.'};
             app.PathlineReleaseEditField.Position = [73 130+66+22 70 22];
             app.PathlineReleaseEditField.Value = '1';
+
+            % interp: temporal interpolation factor (same row as show planes)
+            app.PathlineTimeInterpLabel = uilabel(app.VisPlotPanel);
+            app.PathlineTimeInterpLabel.HorizontalAlignment = 'right';
+            app.PathlineTimeInterpLabel.FontName = 'SansSerif';
+            app.PathlineTimeInterpLabel.FontSize = 10;
+            app.PathlineTimeInterpLabel.Enable = 'off';
+            app.PathlineTimeInterpLabel.Visible = 'off';
+            app.PathlineTimeInterpLabel.Tooltip = {'Temporal interpolation factor for pathlines (1 = off).'};
+            app.PathlineTimeInterpLabel.Position = [116 130+132+22 42 22];
+            app.PathlineTimeInterpLabel.Text = 'interp x';
+
+            % Create PathlineTimeInterpEditField
+            app.PathlineTimeInterpEditField = uieditfield(app.VisPlotPanel, 'text');
+            app.PathlineTimeInterpEditField.ValueChangedFcn = createCallbackFcn(app, @PathlineTimeInterpEditFieldValueChanged, true);
+            app.PathlineTimeInterpEditField.FontName = 'SansSerif';
+            app.PathlineTimeInterpEditField.FontSize = 12;
+            app.PathlineTimeInterpEditField.HorizontalAlignment = 'center';
+            app.PathlineTimeInterpEditField.Enable = 'off';
+            app.PathlineTimeInterpEditField.Visible = 'off';
+            app.PathlineTimeInterpEditField.Tooltip = {'Temporal interpolation factor for pathlines (1 = off, max 4). The velocity field is interpolated in time (periodic cubic) so that x times as many time frames are tracked and played: pathlines advance in steps of 1/x of a frame.'};
+            app.PathlineTimeInterpEditField.Position = [158 130+132+22 26 22];
+            app.PathlineTimeInterpEditField.Value = '1';
 
             % Create velocityVisEditFieldLabel_2
             app.velocityVisEditFieldLabel_2 = uilabel(app.VisPlotPanel);

@@ -27,9 +27,27 @@ fov = pixdim.*res/10;                               % Field of view in cm
 %% manually change velocity directions depending on scan orientations
 % velocity directions: vx=in-plane up-down (rows), vy=in-plane left-right (cols), vz=through-plane
 
-switch mrStruct.orient
-    case ''     % empty orientation — default to sagittal
-        warning('no orientation in mrStruct, setting to default sagittal')
+% orientation string of the header: 'sag', 'cor' or 'tra'. Some mrStructs have no (or an empty, or a
+% numeric / unknown) orientation: those use the default, sagittal
+orientStr = '';
+orientRaw = [];
+if isfield(mrStruct, 'orient'), orientRaw = mrStruct.orient; end
+if isstring(orientRaw) && isscalar(orientRaw), orientRaw = char(orientRaw); end
+if ischar(orientRaw), orientStr = lower(strtrim(orientRaw)); end
+if ~ismember(orientStr, {'tra', 'sag', 'cor'})
+    if isempty(orientRaw)
+        why = 'no orientation';
+    elseif isnumeric(orientRaw)
+        why = sprintf('orientation %s is numeric, not ''sag'', ''cor'' or ''tra''', mat2str(orientRaw));
+    else
+        why = sprintf('unknown orientation ''%s''', orientStr);
+    end
+    warning('%s in mrStruct, setting to default sagittal', why)
+    orientStr = '';
+end
+
+switch orientStr
+    case ''     % no (usable) orientation — default to sagittal
         ori.label   = 'sagittal';
 %         vy = -vy;
 %         vz = -vz;

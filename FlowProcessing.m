@@ -138,11 +138,16 @@ classdef FlowProcessing < matlab.apps.AppBase
         BranchNumberTitle               matlab.ui.control.Label
         SegmentationAndCenterline       matlab.ui.container.Panel
         ParameterDropDown               matlab.ui.control.DropDown
+        VesselLabel                     matlab.ui.control.Label
+        VesselDropDown                  matlab.ui.control.DropDown
+        VesselsButton                   matlab.ui.control.Button
+        ShowCenterlineCheckBox          matlab.ui.control.CheckBox
         ParameterLabel                  matlab.ui.control.Label
         DisplayDistanceCheckbox         matlab.ui.control.CheckBox
         Reset3DviewButton               matlab.ui.control.Button
         ResetFlowRotationButton         matlab.ui.control.Button
         UpdatePlaneButton               matlab.ui.control.Button
+        ViewCurrentVectorsCheckBox      matlab.ui.control.CheckBox
         View3D_2                        matlab.ui.control.UIAxes
         PWVCalcDisplay                  matlab.ui.control.UIAxes
         WaveformsDisplay                matlab.ui.control.UIAxes
@@ -264,6 +269,16 @@ classdef FlowProcessing < matlab.apps.AppBase
         flowPickIdx     = [];       % centerline index (row of branchActual) currently highlighted
         planeGizmo      = [];       % PlaneGizmo (rotate the plane in the flow-tab 3D view) while editing a plane
         planeEditor     = [];       % controller of the plane/contour dialog (editPlaneContour)
+        % vessels saved from the contour dialog ('Save as vessel...'). Each keeps its own location, plane,
+        % contour and waveforms, so they survive a new flow calculation (idx = centerline point on the
+        % current centerline, NaN if the vessel is not on it)
+        savedVessels    = struct('name', {}, 'idx', {}, 'center', {}, 'T', {}, 'V2', {}, 'time', {}, ...
+                                 'flow', {}, 'meanV', {}, 'area', {}, 'mask', {}, 'Xr', {}, 'Yc', {}, 'Zs', {}, ...
+                                 'source', {}, 'angle', {}, 'show', {}, 'color', {});
+        visSourcesDirty = false;    % saved vessels used as sources changed while the Maps tab was not shown
+        vesselsWin      = [];       % controller of the 'Saved vessels' window (vesselsWindow)
+        planeEdits      = {};       % per centerline point: time frames with a hand-edited contour (applied in editPlaneContour)
+        flowPreviewR    = [];       % plane being edited (result of planeFlow) while the plane dialog is open
         flowDrag        = struct('start',[0 0],'last',[0 0],'moved',false,'cp',zeros(2,3));  % state of a mouse press on the flow-tab 3D view
         mapZoom         = 1;        % cumulative zoom factor shared by VisualizationPlot and MapPlot
         camDrag         = struct('key','','last',[0 0],'dirty',false,'t',[]);  % state of a drag-rotate on View3D / VisualizationPlot
@@ -375,6 +390,34 @@ classdef FlowProcessing < matlab.apps.AppBase
         % HELPER: return the active combined segmentation for a given frame.
         % Replaces the 12+ duplicated currSeg construction blocks.
         % -----------------------------------------------------------------
+        % cardiac frame (1..nframes) belonging to the timeframe spinner. The
+        % spinner can run past nframes while multi-cycle pathlines are shown.
+        % With time-interpolated pathlines (factor F) the spinner has F steps
+        % per measured frame. t defaults to the spinner value.
+        function tc = cardiacFrame(app, t)
+            if nargin < 2, t = app.TimeframeSpinner.Value; end
+            F = app.pathlineTimeFactor();
+            tc = mod(floor((t - 1)/F), app.nframes) + 1;
+        end
+
+        % temporal interpolation factor of the pathlines that are shown (1 = none)
+        function F = pathlineTimeFactor(app)
+            F = 1;
+            if strcmp(app.VisTypeDropDown.Value,'Pathlines') && ~isempty(app.pathlinesOut) ...
+                    && isfield(app.pathlinesOut,'timeFactor')
+                F = max(1, app.pathlinesOut.timeFactor);
+            end
+        end
+
+        % set the upper limit of the timeframe spinner (keeps Value valid)
+        function setTimeframeMax(app, nMax)
+            if app.TimeframeSpinner.Limits(2) == nMax, return, end
+            if app.TimeframeSpinner.Value > nMax
+                app.TimeframeSpinner.Value = nMax;
+            end
+            app.TimeframeSpinner.Limits = [1 nMax];
+        end
+
         function currSeg = getCurrentSeg(app, t)
             if app.isSegmentationLoaded
                 if app.isTimeResolvedSeg
@@ -857,6 +900,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.flowViewUserSet = false;
             app.flowPickIdx = [];
             app.UpdatePlaneButton.Visible = 'off';
+            app.ViewCurrentVectorsCheckBox.Visible = 'off';
+            delete(findall(app.View3D_2,'Tag','flowPickVectors'));
             colorbar(app.View3D_2,'off')
             cla(app.View3D_2);
 
@@ -952,7 +997,8 @@ classdef FlowProcessing < matlab.apps.AppBase
 
             hSurface = surface(app.View3D_2,'XData',[y(:) y(:)],'YData',[x(:) x(:)],'ZData',[z(:) z(:)],...
                 'CData',[cdata(:) cdata(:)],'FaceColor','none','EdgeColor','flat',...
-                'Marker','.','MarkerSize',12,'PickableParts','none');   % clicks go to the axes (View3D_2ButtonDown)
+                'Marker','.','MarkerSize',12,'PickableParts','none', ...   % clicks go to the axes (View3D_2ButtonDown)
+                'Tag','flowCenterline');
 
             caxis(app.View3D_2,[min(cdata) max(cdata)]);
             colormap(app.View3D_2,jet)
@@ -995,7 +1041,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             for C = 1:length(textint2)
                 Ntxt(C) = text(app.View3D_2,app.branchActual(textint2(C),2)-2,app.branchActual(textint2(C),1),app.branchActual(textint2(C),3),numString_val{C},...
                     'Color','k','HorizontalAlignment','right',...
-                    'FontSize',fontSz,'FontWeight','Bold','HitTest','off','PickableParts','none');
+                    'FontSize',fontSz,'FontWeight','Bold','HitTest','off','PickableParts','none','Tag','flowCenterlineNum');
             end
 
             % update view angle (or restore the user's own rotate/zoom state)
@@ -1014,7 +1060,32 @@ classdef FlowProcessing < matlab.apps.AppBase
             if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo)
                 app.planeGizmo.redraw();        % the axes were cleared above
             end
+            drawSavedVessels(app);              % checked saved vessels (the axes were cleared above)
+            applyCenterlineVisibility(app);
             drawnow;
+        end
+
+        function applyCenterlineVisibility(app)
+            % 'show centerline': the centerline coloured by the parameter, its point numbers, the colorbar
+            % and the marker of the inspected point; unchecked = clean view of the surface and the saved vessels
+            if isempty(app.ShowCenterlineCheckBox) || ~isvalid(app.ShowCenterlineCheckBox), return, end
+            vis = matlab.lang.OnOffSwitchState(app.ShowCenterlineCheckBox.Value);
+            ax = app.View3D_2;
+            tags = {'flowCenterline', 'flowCenterlineNum', 'flowPick', 'flowPickText'};
+            for k = 1:numel(tags)
+                h = findall(ax, 'Tag', tags{k});
+                if ~isempty(h), set(h, 'Visible', vis); end
+            end
+            try
+                cb = findall(app.SegmentationAndCenterline, 'Type', 'colorbar');
+                if ~isempty(cb), set(cb, 'Visible', vis); end
+            catch
+            end
+        end
+
+        % Value changed function: ShowCenterlineCheckBox
+        function ShowCenterlineCheckBoxValueChanged(app, ~)
+            applyCenterlineVisibility(app);
         end
 
         function plotWaveforms(app)
@@ -1081,13 +1152,13 @@ classdef FlowProcessing < matlab.apps.AppBase
             if numel(ptRange) > 1
                 colormap(app.WaveformsDisplay,winter);
                 cbar = colorbar(app.WaveformsDisplay);
-                set(get(cbar,'title'),'string','Point number','fontsize',16,'Color','black');
+                set(get(cbar,'title'),'string','Point','fontsize',14,'Color','black');
                 set(cbar,'FontName','Calibri','FontSize',10,'color','black');
             end
 
             % display a max of 5 points on cbar
             if app.DisplayDistanceCheckbox.Value
-                set(get(cbar,'title'),'string','Distance (mm)','fontsize',16,'Color','black');
+                set(get(cbar,'title'),'string','Distance (mm)','fontsize',12,'Color','black');
                 if size(waveforms,1) < 11
                     cbar.Ticks = linspace(0, 1, size(waveforms,1)) ;
                     cbar.TickLabels = num2cell(app.FullBranchDistance(minIdx:minIdx2));
@@ -1111,6 +1182,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             if ~isempty(app.flowPickIdx) && app.flowPickIdx <= size(app.branchActual,1)
                 highlightFlowPoint(app, app.flowPickIdx);
             end
+            drawSavedVessels(app);              % checked saved vessels
         end
 
         function highlightFlowPoint(app, idx)
@@ -1120,7 +1192,19 @@ classdef FlowProcessing < matlab.apps.AppBase
                 return
             end
             app.flowPickIdx = idx;
+            % the Vessel drop-down shows the saved vessel of this point, or '(select vessel)' for any
+            % other point (so choosing a vessel again always triggers the jump)
+            vsel = '(select vessel)';
+            kv = [];
+            if ~isempty(app.savedVessels)
+                kv = find([app.savedVessels.idx] == idx, 1);
+                if ~isempty(kv) && any(strcmp(app.VesselDropDown.Items, app.savedVessels(kv).name))
+                    vsel = app.savedVessels(kv).name;
+                end
+            end
+            app.VesselDropDown.Value = vsel;
             app.UpdatePlaneButton.Visible = 'on';       % offer plane/contour editing for the inspected point
+            app.ViewCurrentVectorsCheckBox.Visible = 'on';
 
             % --- 3D marker (plot space: X = col, Y = row, Z = slice) ---
             ax3 = app.View3D_2;
@@ -1169,6 +1253,8 @@ classdef FlowProcessing < matlab.apps.AppBase
                     'Tag','flowPickContour', 'HitTest','off', 'PickableParts','none');
             end
             if ~held, hold(ax3,'off'); end
+            applyCenterlineVisibility(app);
+            app.drawCurrentVectors(idx, []);        % 'view current vectors' (if checked)
             card_time = (0:app.nframes-1)*app.timeres;
 
             axW = app.WaveformsDisplay;
@@ -1176,14 +1262,27 @@ classdef FlowProcessing < matlab.apps.AppBase
             held = ishold(axW); hold(axW,'on');
             plot(axW, card_time, wf(:)', 'k-', 'LineWidth',4, ...
                 'Tag','flowPickLine', 'PickableParts','none');
+            % a saved vessel: its saved waveform as dashed line (compare with the current one)
+            delete(findall(axW,'Tag','flowSavedLine'));
+            if ~isempty(kv)
+                sv = app.savedVessels(kv);
+                if contains(app.ParameterDropDown.Value,'flow'), ws = sv.flow; else, ws = sv.meanV; end
+                if ~isempty(ws)
+                    plot(axW, sv.time, ws, '--', 'Color',[0.85 0 0.85], 'LineWidth',2.5, ...
+                        'Tag','flowSavedLine', 'PickableParts','none');
+                end
+            end
             if ~held, hold(axW,'off'); end
 
             if ~isempty(app.FullBranchDistance) && numel(app.FullBranchDistance) >= idx
-                title(axW, sprintf('Point %i  (%.1f mm along vessel)', idx, app.FullBranchDistance(idx)), ...
-                    'FontSize',14);
+                ttl = sprintf('Point %i  (%.1f mm along vessel)', idx, app.FullBranchDistance(idx));
             else
-                title(axW, sprintf('Point %i', idx), 'FontSize',14);
+                ttl = sprintf('Point %i', idx);
             end
+            if ~isempty(kv)
+                ttl = sprintf('%s - saved vessel "%s" (dashed: as saved)', ttl, app.savedVessels(kv).name);
+            end
+            title(axW, ttl, 'FontSize',14);
         end
 
         function [cx, cy, cz] = flowContourLine(app, idx)
@@ -1204,6 +1303,89 @@ classdef FlowProcessing < matlab.apps.AppBase
             [cx, cy, cz] = maskOutline3D(M, Xr, Yc, Zs);
         end
 
+        function drawCurrentVectors(app, idx, R)
+            % Velocity vectors on the contour of centerline point idx (checkbox 'view current vectors'),
+            % in the plot space of View3D_2 (X = column, Y = row, Z = slice), one single colour.
+            %   R = [] : the stored contour;  R = result of planeFlow : the plane being edited
+            % Arrow positions: plane pixels inside the contour every subsample-th voxel (as in the
+            % 'centerline contours' vectors of the Maps tab), velocity linearly interpolated at the
+            % frame of peak flow through the contour. Arrow lengths follow the quiver cutoff values of
+            % the vis options dialog. The components are in the basis of the plane normal T, so the
+            % vectors are perpendicular to the plane when the flow goes straight through it.
+            ax3  = app.View3D_2;
+            tagV = 'flowPickVectors';
+            if isempty(idx) || idx < 1 || idx > size(app.branchActual,1) || ~app.ViewCurrentVectorsCheckBox.Value
+                delete(findall(ax3,'Tag',tagV));
+                return
+            end
+            try
+                if isempty(R)
+                    if isempty(app.contours) || isempty(app.contourCoords) || idx > size(app.contours,1)
+                        delete(findall(ax3,'Tag',tagV)); return
+                    end
+                    W  = round(sqrt(size(app.contourCoords.x,2)));
+                    M  = reshape(double(app.contours(idx,:,1)), [W W]);
+                    Xr = reshape(double(app.contourCoords.x(idx,:)), [W W]);   % row positions (dim 1)
+                    Yc = reshape(double(app.contourCoords.y(idx,:)), [W W]);   % column positions (dim 2)
+                    Zs = reshape(double(app.contourCoords.z(idx,:)), [W W]);   % slice positions (dim 3)
+                    p    = round(double(app.branchActual(idx,:)));
+                    flow = app.flowPulsatile_vol(sub2ind(size(app.angio), p(1), p(2), p(3)), :);
+                else
+                    M  = double(R.mask(:,:,1));
+                    Xr = R.Xr;  Yc = R.Yc;  Zs = R.Zs;
+                    flow = R.flow;
+                end
+
+                % vis options dialog: subsample (it may not have been opened yet)
+                subsample = 1;
+                try
+                    if isvalid(app.VisOptionsApp)
+                        subsample = max(1, round(app.VisOptionsApp.SubsampleSlider.Value));
+                    end
+                catch
+                end
+                px = planeSeedPixels(M(:)', app.contourCoords.planeWidth, subsample);
+                if isempty(px), delete(findall(ax3,'Tag',tagV)); return, end
+
+                row = Xr(px);  col = Yc(px);  sl = Zs(px);   % column vectors, voxel indices
+                [~, t] = max(abs(flow));
+                t = max(1, min(t, size(app.v,5)));
+
+                % velocity at the arrow positions: only the block of the volume around them is used
+                sz = size(app.v);
+                lo = max(1, floor([min(row) min(col) min(sl)]) - 1);
+                hi = min(sz(1:3), ceil([max(row) max(col) max(sl)]) + 1);
+                u  = zeros(numel(px), 3);
+                for k = 1:3
+                    Vk = double(app.v(lo(1):hi(1), lo(2):hi(2), lo(3):hi(3), k, t));
+                    u(:,k) = interp3(Vk, col-lo(2)+1, row-lo(1)+1, sl-lo(3)+1, 'linear', 0);
+                end
+                u    = u / 10;                              % cm/s
+                vmag = sqrt(sum(u.^2, 2));
+                ok   = isfinite(vmag) & vmag > 0;
+                if ~any(ok), delete(findall(ax3,'Tag',tagV)); return, end
+
+                % plot X = column, Y = row, Z = slice -> components (v2, v1, v3)
+                a = [app.visParams.minQuiver, app.visParams.maxQuiver * max(vmag(ok))/100] / mean(app.pixdim);   % mm -> voxels
+                [F, V] = quiver3Dpatch(col(ok), row(ok), sl(ok), u(ok,2), u(ok,1), u(ok,3), [], a);
+
+                h = findall(ax3,'Tag',tagV);
+                if numel(h) > 1, delete(h(2:end)); h = h(1); end
+                if isempty(h)
+                    held = ishold(ax3); hold(ax3,'on');
+                    patch(ax3, 'Faces',F, 'Vertices',V, 'FaceColor',[1 0 1], 'EdgeColor','none', ...
+                        'FaceAlpha',0.9, 'FaceLighting','none', 'Tag',tagV, ...
+                        'HitTest','off', 'PickableParts','none');
+                    if ~held, hold(ax3,'off'); end
+                else
+                    set(h, 'Faces',F, 'Vertices',V);
+                end
+            catch err
+                delete(findall(ax3,'Tag',tagV));
+                fprintf('WARNING: the current vectors could not be drawn (%s)\n', err.message);
+            end
+        end
+
         function View3D_2ButtonDown(app, ~)
             % Mouse press on the flow-tab 3D view. Dragging rotates the view;
             % a press-and-release without moving picks the nearest centerline point.
@@ -1212,6 +1394,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             end
             fig = app.FlowProcessingUIFigure;
             if strcmp(fig.SelectionType, 'extend'), return, end      % middle button = pan (handled in WindowButtonDown)
+            planeEditorActive(app);             % drops the plane gizmo if its dialog is gone
             if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo) && app.planeGizmo.beginDrag(fig)
                 % a ring of the plane gizmo was grabbed: rotate the plane instead of the view
                 fig.WindowButtonMotionFcn = @(~,~) app.planeGizmo.dragTo(fig);
@@ -1242,7 +1425,12 @@ classdef FlowProcessing < matlab.apps.AppBase
             d = cp - app.flowDrag.last;
             app.flowDrag.moved = true;
             app.flowDrag.last  = cp;
-            camorbit(app.View3D_2, -0.4*d(1), -0.4*d(2), 'camera');
+            if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo)
+                % editing a plane: turn the scene around the centre of the plane, not around the view centre
+                orbitAboutPoint(app.View3D_2, -0.4*d(1), -0.4*d(2), app.planeGizmo.c);
+            else
+                camorbit(app.View3D_2, -0.4*d(1), -0.4*d(2), 'camera');
+            end
             app.flowViewUserSet = true;
         end
 
@@ -1255,6 +1443,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             end
             if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo)
                 return          % editing a plane: a click must not change the inspected point
+            end
+            if ~app.ShowCenterlineCheckBox.Value
+                return          % centerline hidden: nothing to pick
             end
             % it was a click: snap to the nearest centerline point (min distance to the pick ray)
             cp = app.flowDrag.cp;                   % [2 x 3] near/far points in data coordinates
@@ -1505,11 +1696,12 @@ classdef FlowProcessing < matlab.apps.AppBase
             t = app.TimeframeSpinner.Value;
             if t == 0, t = 1; end
 
-            % get segmentation via helper (eliminates duplicated block)
-            currSeg = app.getCurrentSeg(t);
+            % get segmentation via helper (eliminates duplicated block);
+            % t can exceed nframes while multi-cycle pathlines are shown
+            currSeg = app.getCurrentSeg(app.cardiacFrame(t));
 
             % grab vis parameters – use cached numeric values where possible
-            if ~isvalid(app.VisOptionsApp)
+            if ~visOptionsOpen(app)
                 scale = [0 round(app.VENC/10)];
                 backgroundC = [1 1 1];
                 axisText = [0 0 0];
@@ -1707,7 +1899,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 return;
             end
 
-            currSeg = app.getCurrentSeg(t);
+            currSeg = app.getCurrentSeg(app.cardiacFrame(t));
 
             switch app.VisTypeDropDown.Value
                 case 'Streamlines'
@@ -1803,11 +1995,13 @@ classdef FlowProcessing < matlab.apps.AppBase
                     end
                     %===================================================================================================
                 case 'centerline contours' % contours from centerline
-                    str = app.VisOptionsApp.VisPts.Value;
-                    ptRange = str2num(str);
+                    % sources: the planes of the contour points, or the saved vessels that are shown
+                    % in the Vessels... window (they override the contour points)
+                    src = visSources(app);
+                    cc  = src.cc;
+                    ptRange = src.pts;
 
-                    if isempty(app.contourCoords) || ~isfield(app.contourCoords,'x') || ...
-                            isempty(app.contourCoords.x)
+                    if isempty(cc) || ~isfield(cc,'x') || isempty(cc.x)
                         % Fallback: contourCoords not yet populated (before first flow calc)
                         return;
                     end
@@ -1815,13 +2009,13 @@ classdef FlowProcessing < matlab.apps.AppBase
                     % Use the plane coordinates already computed by params_timeResolved.
                     % x_full/y_full/z_full are [nBranch × planePixels] arrays in voxel indices.
                     % Clamp ptRange to valid branch indices.
-                    ptRange(ptRange > size(app.contourCoords.x,1)) = [];
+                    ptRange(ptRange > size(cc.x,1)) = [];
                     ptRange(ptRange < 1) = [];
                     if isempty(ptRange), return; end
 
                     % Retrieve the stored plane geometry for selected points
-                    nPlanePx = size(app.contourCoords.x, 2);
-                    Side     = app.contourCoords.planeWidth * planeInterpVals();   % same factor as params_timeResolved
+                    nPlanePx = size(cc.x, 2);
+                    Side     = cc.planeWidth * planeInterpVals();   % same factor as params_timeResolved
                     width    = Side*2+1;
 
                     L = []; xcoor_grid = []; ycoor_grid = []; zcoor_grid = [];
@@ -1829,14 +2023,14 @@ classdef FlowProcessing < matlab.apps.AppBase
                     for ii = ptRange
                         % In contourCoords: .x = col positions, .y = row positions
                         % (opposite to variable names — confirmed empirically)
-                        x_plane = double(app.contourCoords.y(ii,:));   % rows
-                        y_plane = double(app.contourCoords.x(ii,:));   % cols
-                        z_plane = double(app.contourCoords.z(ii,:));   % slices
+                        x_plane = double(cc.y(ii,:));   % rows
+                        y_plane = double(cc.x(ii,:));   % cols
+                        z_plane = double(cc.z(ii,:));   % slices
 
                         % arrows at the native voxel spacing (the plane pixels are
                         % planeInterpVals() times finer than the data)
-                        seg_plane = app.contours(ii,:,1);
-                        maskPx = planeSeedPixels(seg_plane, app.contourCoords.planeWidth, subsample);
+                        seg_plane = cc.seg(ii,:);
+                        maskPx = planeSeedPixels(seg_plane, cc.planeWidth, subsample);
                         if isempty(maskPx), continue; end
 
                         xcoor_grid = cat(1, xcoor_grid, x_plane(maskPx)' * app.pixdim(1));
@@ -1912,11 +2106,14 @@ classdef FlowProcessing < matlab.apps.AppBase
                 delete(toDelete);
                 app.streamPatch = [];
 
+                src = visSources(app);              % contour points, or the saved vessels that are shown
+                ptsStr = app.VisOptionsApp.VisPts.Value;
+                if src.vessels, ptsStr = mat2str(src.pts); end
                 app.streamsOut = calculateStreamlines(currSeg, app.v, ...
                     round(app.VisOptionsApp.SubsampleSlider.Value), app.pixdim, ...
                     app.visParams.minQuiver, app.visParams.maxVel, ...
                     app.VisOptionsDropDown.Value, ...
-                    app.VisOptionsApp.VisPts.Value, app.contourCoords);
+                    ptsStr, src.cc);
 
                 % Every frame keeps its own length: set() with all four data
                 % arrays at once may change the size of a surface, and padding
@@ -1963,10 +2160,14 @@ classdef FlowProcessing < matlab.apps.AppBase
         % -----------------------------------------------------------------
         % PATHLINE VISUALIZATION
         % Pathlines trace particle trajectories through time using a
-        % vectorised RK4 integration through a 4D velocity field. Each particle is emitted
-        % from a centerline contour seed point and tracked for the full
-        % cardiac cycle. The timeframe spinner selects the emission time
-        % window to display.
+        % vectorised RK4 integration through a 4D velocity field (periodic in
+        % time). Particles are emitted from centerline contour seed points at
+        % one or several cardiac frames ("release frame") and tracked for
+        % "path length" seconds (blank = one cardiac cycle; may be longer, the
+        % flow then repeats). "interp x" upsamples the velocity field in time
+        % AND gives x times as many time frames (windows of dt/x). The
+        % timeframe spinner selects how many windows of the trails are shown
+        % (it runs past nframes with interp > 1 or trails longer than one cycle).
         % -----------------------------------------------------------------
         function viewPathlines(app, currSeg, t)
 
@@ -1981,19 +2182,21 @@ classdef FlowProcessing < matlab.apps.AppBase
 
                 % Get seed points from centerline contours (same logic as
                 % calculateStreamlines / viewVelocityVectors)
-                str      = app.VisOptionsApp.VisPts.Value;
-                ptRange  = str2num(str);
+                % (the saved vessels that are shown in the Vessels... window override the contour points)
+                src      = visSources(app);
+                cc       = src.cc;
+                ptRange  = src.pts;
                 subsample = round(app.VisOptionsApp.SubsampleSlider.Value);
 
                 startX = []; startY = []; startZ = [];
-                ptRange(ptRange > size(app.contourCoords.x,1)) = [];
+                ptRange(ptRange > size(cc.x,1)) = [];
                 ptRange(ptRange < 1) = [];
                 for ii = ptRange
-                    x_plane = double(app.contourCoords.y(ii,:));   % rows
-                    y_plane = double(app.contourCoords.x(ii,:));   % cols
-                    z_plane = double(app.contourCoords.z(ii,:));   % slices
+                    x_plane = double(cc.y(ii,:));   % rows
+                    y_plane = double(cc.x(ii,:));   % cols
+                    z_plane = double(cc.z(ii,:));   % slices
 
-                    seg_plane = app.contourCoords.seg(ii,:);
+                    seg_plane = cc.seg(ii,:);
                     maskPx = find(seg_plane > 0.5);
                     if isempty(maskPx), continue; end
                     maskPx = maskPx(1:subsample:end);
@@ -2013,20 +2216,40 @@ classdef FlowProcessing < matlab.apps.AppBase
                 % consistent with pathline_testing.m (startY, startX, startZ)
                 start_points = [startY, startX, startZ];
 
-                % Build 4D interpolants (cached — only recompute when invalidated)
+                % Temporal interpolation factor (1 = off): the 4D velocity
+                % field is upsampled in time before the interpolants are built.
+                tFac = 1;
+                try
+                    tf = str2double(app.VisOptionsApp.PathlineTimeInterpEditField.Value);
+                    if isfinite(tf) && tf >= 1, tFac = min(round(tf), 4); end
+                catch
+                end
+
+                % Build 4D interpolants (cached — only recompute when invalidated
+                % or when the temporal interpolation factor changed)
+                if ~isempty(app.pathlineInterp) && ...
+                        (~isfield(app.pathlineInterp,'timeFactor') || app.pathlineInterp.timeFactor ~= tFac)
+                    app.pathlineInterp = [];
+                end
                 if isempty(app.pathlineInterp)
                     hWait = waitbar(0, 'Building 4D velocity interpolants...');
-                    [Xg, Yg, Zg, Tg] = ndgrid( ...
-                        (1:size(currSeg,1)) * app.pixdim(1), ...
-                        (1:size(currSeg,2)) * app.pixdim(2), ...
-                        (1:size(currSeg,3)) * app.pixdim(3), ...
-                        (1:app.nframes)     * (app.timeres/1000));
-                    vx_4d = -squeeze(app.v(:,:,:,1,:));
-                    vy_4d = -squeeze(app.v(:,:,:,2,:));
-                    vz_4d = -squeeze(app.v(:,:,:,3,:));
-                    app.pathlineInterp.U    = griddedInterpolant(Xg, Yg, Zg, Tg, -vx_4d, 'linear');
-                    app.pathlineInterp.V    = griddedInterpolant(Xg, Yg, Zg, Tg, -vy_4d, 'linear');
-                    app.pathlineInterp.W    = griddedInterpolant(Xg, Yg, Zg, Tg, -vz_4d, 'linear');
+                    nx = size(currSeg,1); ny = size(currSeg,2); nz = size(currSeg,3);
+                    dtSec = app.timeres/1000;
+                    % PERIODIC time axis: frame f at (f-1)*dt, frame 1 repeated at
+                    % nframes*dt, so particles can run on into the next cycle.
+                    xg = (1:nx) * app.pixdim(1);
+                    yg = (1:ny) * app.pixdim(2);
+                    zg = (1:nz) * app.pixdim(3);
+                    tg = (0:app.nframes*tFac) * (dtSec/tFac);
+                    for comp = 1:3
+                        Vc = reshape(app.v(:,:,:,comp,:), nx, ny, nz, app.nframes);
+                        Vc = upsampleVelocityTime(Vc, tFac);    % also closes the cycle (frame 1 repeated)
+                        fn = {'U','V','W'};
+                        app.pathlineInterp.(fn{comp}) = griddedInterpolant({xg,yg,zg,tg}, Vc, 'linear');
+                        clear Vc
+                        if ishandle(hWait), waitbar(comp/4, hWait); end
+                    end
+                    app.pathlineInterp.timeFactor = tFac;
                     smoothMask = smooth3(double(currSeg));
 
                     % Close open vessel ends (inlet/outlet planes where the
@@ -2047,33 +2270,55 @@ classdef FlowProcessing < matlab.apps.AppBase
                     % The 0.6 factor ensures the cap crosses the 0.5 boundary
                     % threshold used in maskBoundaryEvent while staying below 1.
 
-                    [Xg3, Yg3, Zg3] = ndgrid( ...
-                        (1:size(currSeg,1)) * app.pixdim(1), ...
-                        (1:size(currSeg,2)) * app.pixdim(2), ...
-                        (1:size(currSeg,3)) * app.pixdim(3));
-                    app.pathlineInterp.mask = griddedInterpolant(Xg3, Yg3, Zg3, smoothMask, 'linear');
-                    % Store volume bounds so maskBoundaryEvent can stop particles
+                    app.pathlineInterp.mask = griddedInterpolant({xg,yg,zg}, smoothMask, 'linear');
+                    % Store volume bounds so the integrator can stop particles
                     % that reach the edge of the image volume (cropped or not).
                     app.pathlineInterp.bounds = [ ...
-                        Xg3(1),   Xg3(end); ...   % [xMin, xMax]
-                        Yg3(1),   Yg3(end); ...   % [yMin, yMax]
-                        Zg3(1),   Zg3(end)];      % [zMin, zMax]
+                        xg(1), xg(end); ...   % [xMin, xMax]
+                        yg(1), yg(end); ...   % [yMin, yMax]
+                        zg(1), zg(end)];      % [zMin, zMax]
                     if ishandle(hWait), close(hWait); end
                 end
 
                 % Read user-specified pathline parameters from VisOptionsDialog
                 pathLenVal = str2double(app.VisOptionsApp.PathlineLengthEditField.Value);
                 if isnan(pathLenVal) || pathLenVal <= 0
-                    pathLenSec = [];   % empty = track for full cardiac cycle
+                    pathLenSec = [];   % empty = track for one full cardiac cycle (values > 1 cycle are fine)
                 else
                     pathLenSec = pathLenVal;
                 end
 
-                releaseVal = str2double(app.VisOptionsApp.PathlineReleaseEditField.Value);
-                if isnan(releaseVal) || releaseVal < 1
-                    releaseFrame = [];  % empty = release at all frames
+                % Release frames: a single frame, a list or a range ("1", "1 8 15",
+                % "1:7:21"). Blank = a release at every frame.
+                releaseFrame = 1;
+                relStr = strtrim(app.VisOptionsApp.PathlineReleaseEditField.Value);
+                if isempty(relStr)
+                    releaseFrame = 1:app.nframes;
                 else
-                    releaseFrame = round(releaseVal);
+                    try
+                        rv = str2num(relStr); %#ok<ST2NM>
+                        rv = round(rv(isfinite(rv) & rv >= 1));
+                        if ~isempty(rv)
+                            releaseFrame = unique(min(rv(:)', app.nframes));
+                        end
+                    catch
+                        releaseFrame = 1;
+                    end
+                end
+
+                % Many releases x many seeds can be very slow / memory hungry
+                nParticles = size(start_points,1) * numel(releaseFrame);
+                if nParticles > 60000
+                    choice = uiconfirm(app.FlowProcessingUIFigure, ...
+                        sprintf(['%d particles (%d seeds x %d release frames) will be tracked. ' ...
+                                 'This can take a long time and a lot of memory.\n\n' ...
+                                 'Tip: raise the Subsample value or use fewer release frames.'], ...
+                                 nParticles, size(start_points,1), numel(releaseFrame)), ...
+                        'Many pathlines', 'Options', {'Continue','Release at first frame only'}, ...
+                        'DefaultOption', 2, 'CancelOption', 2);
+                    if strcmp(choice, 'Release at first frame only')
+                        releaseFrame = releaseFrame(1);
+                    end
                 end
 
                 % ODE integration
@@ -2100,6 +2345,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             if isempty(app.pathlineRender)
                 app.buildPathlineRender();
             end
+            % the timeframe spinner runs over all windows when the trails last
+            % longer than one cardiac cycle
+            app.setTimeframeMax(max(app.nframes * app.pathlinesOut.timeFactor, size(app.pathlinesOut.dataStore,1)));
             R     = app.pathlineRender;
             nShow = min(t, numel(R.offset)-1);
             nPts  = R.offset(nShow+1);
@@ -2172,22 +2420,137 @@ classdef FlowProcessing < matlab.apps.AppBase
         % show_planes_checkbox is checked. Called from viewVelocityVectors,
         % viewStreamlines, and viewPathlines.
         % -----------------------------------------------------------------
+        function src = visSources(app)
+            % Sources of the vectors / streamlines / pathlines of the Maps tab ('centerline contours'):
+            % the planes of the contour points (VisPts), or, when saved vessels are ticked in the
+            % Vessels... window, the planes of those vessels, which override the contour points.
+            %   src.cc       plane coordinates and masks in the form of app.contourCoords (x, y, z, seg, planeWidth)
+            %   src.pts      rows of src.cc to use
+            %   src.vessels  true when the saved vessels are the sources
+            %   src.centers, src.tangents, src.names   centre ([row col slice]), normal and name of those vessels
+            src = struct('cc', app.contourCoords, 'pts', [], 'vessels', false, ...
+                'centers', [], 'tangents', [], 'names', {{}});
+            vs = app.savedVessels;
+            chk = [];
+            if ~isempty(vs)
+                chk = find([vs.show]);
+                ok  = arrayfun(@(k) ~isempty(vs(k).mask) && numel(vs(k).center) == 3 && numel(vs(k).T) == 3, chk);
+                chk = chk(ok);
+            end
+            if isempty(chk)
+                try src.pts = str2num(app.VisOptionsApp.VisPts.Value); catch, end %#ok<ST2NM>
+                return
+            end
+            n  = numel(chk);
+            Wm = max(arrayfun(@(k) size(vs(k).mask, 1), chk));          % planes of different width: centre them
+            cc = struct('x', zeros(n, Wm^2, 'single'), 'y', zeros(n, Wm^2, 'single'), ...
+                'z', zeros(n, Wm^2, 'single'), 'seg', zeros(n, Wm^2), ...
+                'planeWidth', (Wm - 1)/2/planeInterpVals());
+            for j = 1:n
+                v  = vs(chk(j));
+                W  = size(v.mask, 1);
+                off = (Wm - W)/2;
+                ix = min(max((1:Wm) - off, 1), W);
+                Xr = double(v.Xr(ix, ix));  Yc = double(v.Yc(ix, ix));  Zs = double(v.Zs(ix, ix));
+                M  = zeros(Wm);
+                M(off+1:off+W, off+1:off+W) = double(v.mask(:,:,1));    % frame 1, as app.contours(:,:,1)
+                cc.x(j,:) = Xr(:)';          % row positions (dim 1), as in app.contourCoords
+                cc.y(j,:) = Yc(:)';          % column positions (dim 2)
+                cc.z(j,:) = Zs(:)';          % slice positions (dim 3)
+                cc.seg(j,:) = M(:)';
+                src.centers(j,:)  = double(v.center(:)');
+                src.tangents(j,:) = double(v.T(:)');
+                src.names{j} = v.name;
+            end
+            src.cc = cc;
+            src.pts = 1:n;
+            src.vessels = true;
+        end
+
+        function tf = visOptionsOpen(app)
+            % true when the vis options dialog exists (it is created with the first flow data)
+            tf = false;
+            try
+                tf = ~isempty(app.VisOptionsApp) && ishandle(app.VisOptionsApp.VisPts);
+            catch
+            end
+        end
+
+        function updateVisSourcesUI(app)
+            % the contour points field of the vis options dialog is overridden by the shown saved vessels
+            if ~visOptionsOpen(app), return, end
+            try
+                src = visSources(app);
+                if src.vessels
+                    app.VisOptionsApp.VisPts_Label.Text = sprintf('saved vessels\n[%d shown]', numel(src.pts));
+                    app.VisOptionsApp.VisPts.Enable = 'off';
+                    app.VisOptionsApp.VisPts.Tooltip = {'The saved vessels that are ticked in the Vessels... window (Flow tab)'; 'are the sources instead of these contour points'};
+                else
+                    app.VisOptionsApp.VisPts_Label.Text = sprintf('contour points\n[1:%i]', length(app.branchActual));
+                    app.VisOptionsApp.VisPts.Tooltip = '';
+                    if strcmp(app.VisOptionsDropDown.Value, 'centerline contours')
+                        app.VisOptionsApp.VisPts.Enable = 'on';
+                    end
+                end
+            catch
+            end
+        end
+
+        function onVesselSourcesChanged(app)
+            % the saved vessels that are shown changed: they are the sources of the Maps tab visualization
+            app.isStreamsChanged.Value   = 1;
+            app.isPathlinesChanged.Value = 1;
+            updateVisSourcesUI(app);
+            if isempty(app.flowPulsatile_vol) || ~visOptionsOpen(app), return, end
+            if ~strcmp(app.VisOptionsDropDown.Value, 'centerline contours'), return, end
+            if strcmp(app.TabGroup.SelectedTab.Title, 'Maps')
+                try
+                    updateVisualization(app);
+                catch ME
+                    warning('Maps tab visualization: %s', ME.message);
+                end
+            else
+                app.visSourcesDirty = true;         % redraw when the Maps tab is opened
+            end
+        end
+
+        % Selection changed function: TabGroup
+        function TabGroupSelectionChanged(app, ~)
+            if app.visSourcesDirty && strcmp(app.TabGroup.SelectedTab.Title, 'Maps')
+                app.visSourcesDirty = false;
+                try
+                    updateVisualization(app);
+                catch ME
+                    warning('Maps tab visualization: %s', ME.message);
+                end
+            end
+        end
+
         function showContoursIfEnabled(app, ptRange)
             if ~app.VisOptionsApp.show_planes_checkbox.Value
                 delete(findobj(app.VisualizationPlot,'Tag','vis_plane'));
                 app.visPlaneKey = [];
                 return;
             end
-            if isempty(app.contourCoords) || ~isfield(app.contourCoords,'x') || ...
-                    isempty(app.contourCoords.x) || isempty(app.vesselTangent)
-                return;
+            src = visSources(app);
+            if src.vessels
+                % saved vessels that are shown: their own planes
+                ptRange = src.pts;
+                pw      = round(max(1, src.cc.planeWidth)*mean(app.pixdim));
+                b_mm    = src.centers .* app.pixdim(:)';
+                tv_sub  = src.tangents;
+            else
+                if isempty(app.contourCoords) || ~isfield(app.contourCoords,'x') || ...
+                        isempty(app.contourCoords.x) || isempty(app.vesselTangent)
+                    return;
+                end
+                ptRange(ptRange > min(size(app.vesselTangent,1), size(app.branchActual,1))) = [];
+                ptRange(ptRange < 1) = [];
+                if isempty(ptRange), return; end
+                pw     = round(max(1, app.contourCoords.planeWidth)*mean(app.pixdim));
+                b_mm   = app.branchActual(ptRange,:) .* app.pixdim(:)';
+                tv_sub = app.vesselTangent(ptRange,:);
             end
-            ptRange(ptRange > min(size(app.vesselTangent,1), size(app.branchActual,1))) = [];
-            ptRange(ptRange < 1) = [];
-            if isempty(ptRange), return; end
-            pw     = round(max(1, app.contourCoords.planeWidth)*mean(app.pixdim));
-            b_mm   = app.branchActual(ptRange,:) .* app.pixdim(:)';
-            tv_sub = app.vesselTangent(ptRange,:);
             planeColor = 'k';
             if mean(visColor(app.VisOptionsApp.backgroundDropDown.Value)) < 0.6   % dark / mid backgrounds
                 planeColor = 'w';
@@ -2283,7 +2646,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             colorbar(app.MapPlot,'off');
             if ~contains(app.MapType.Value,'None')
                 isWSS = 0;
-                t = app.TimeframeSpinner.Value;
+                t = app.cardiacFrame();
                 currSeg = app.getCurrentSeg(t);
 
                 isWSS = strcmp(app.MapType.Value,'wall shear stress');
@@ -2311,7 +2674,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                             faces = app.F_matrix{1};
                             verts = app.V_matrix{1};
                         else
-                            t2 = app.TimeframeSpinner.Value;
+                            t2 = app.cardiacFrame();
                             WSS = app.WSS_matrix{t2};
                             faces = app.F_matrix{t2};
                             verts = app.V_matrix{t2};
@@ -2339,7 +2702,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                         cBarString = 'vorticity (rad)';
                 end
 
-                if ~isvalid(app.VisOptionsApp)
+                if ~visOptionsOpen(app)
                     scale = scaletmp;
                     backgroundC = [1 1 1];
                     axisText = [0 0 0];
@@ -2614,7 +2977,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             done = false;
             try
                 if contains(app.MapType.Value,'None'), done = true; return, end
-                t = app.TimeframeSpinner.Value;
+                t = app.cardiacFrame();
                 if strcmp(app.MapType.Value,'wall shear stress')
                     h = findobj(app.MapPlot,'Tag','map_wss');
                     if ~isscalar(h), return, end
@@ -2888,6 +3251,7 @@ classdef FlowProcessing < matlab.apps.AppBase
         function SaveAppStateButtonPushed(app, ~)
             % get output name
             [file,path] = uiputfile([app.directory '\*.mat'],'Select app state file name and location');
+            if isequal(file,0), return, end
             filename = fullfile(path,file);
 
             state = struct();
@@ -2963,7 +3327,27 @@ classdef FlowProcessing < matlab.apps.AppBase
                     allValues.(name) = app.(name);
                 end
             end
+            % A normal save silently skips (with only a warning) any variable
+            % larger than 2 GB, which leaves a file WITHOUT the data. Check the
+            % file afterwards and, if needed, save again in the 7.3 format.
+            lastwarn('');
             save(filename,'state','allValues','visOptions');
+            saved = {whos('-file',filename).name};
+            if ~all(ismember({'state','allValues','visOptions'}, saved))
+                fprintf('Save app state: %s\nSaving again with -v7.3 (large data)...\n', lastwarn);
+                hW = waitbar(0.5,'Large data set: saving in v7.3 format, this can take a while...');
+                save(filename,'state','allValues','visOptions','-v7.3');
+                if ishandle(hW), close(hW); end
+                saved = {whos('-file',filename).name};
+            end
+            if ~all(ismember({'state','allValues','visOptions'}, saved))
+                uialert(app.FlowProcessingUIFigure, ...
+                    ['The app state file was NOT written completely (missing: ' ...
+                     strjoin(setdiff({'state','allValues','visOptions'}, saved),', ') '). ' ...
+                     'Check the MATLAB command window for the reason (' lastwarn ').'], ...
+                    'Saving failed','Icon','error');
+                return
+            end
             % inform of the saving
             msgbox(['App state saved to ' filename], 'Saving complete','replace')
         end
@@ -2975,8 +3359,19 @@ classdef FlowProcessing < matlab.apps.AppBase
             else
                 [file,path] = uigetfile('*.mat','Selection app state file name');
             end
+            if isequal(file,0), return, end
             filename = fullfile(path,file);
 
+            saved = {whos('-file',filename).name};
+            missing = setdiff({'state','allValues','visOptions'}, saved);
+            if ~isempty(missing)
+                uialert(app.FlowProcessingUIFigure, ...
+                    ['This file is not a complete app state (missing: ' strjoin(missing,', ') ...
+                     '). The data was not stored when it was saved (typically because it was larger than 2 GB ' ...
+                     'and saved in the old MAT format). Load the data again and save a new app state.'], ...
+                    'Cannot restore','Icon','error');
+                return
+            end
             load(filename, 'state','allValues','visOptions')
             fields = fieldnames(state);
             for i = 1:length(fields)
@@ -3038,8 +3433,13 @@ classdef FlowProcessing < matlab.apps.AppBase
                 end
             end
 
+            app.savedVessels = normalizeVessels(app, app.savedVessels);
+            updateVesselDropDown(app);   % saved vessels (drop-down next to 'Parameter')
+
             % try to run some basic functions
-            app.AutoCropButton.Visible = matlab.lang.OnOffSwitchState(~app.isRawDataCropped && app.isSegmentationLoaded);
+            isCrop = ~isempty(app.isRawDataCropped) && all(app.isRawDataCropped(:));
+            isSeg  = ~isempty(app.isSegmentationLoaded) && all(app.isSegmentationLoaded(:));
+            app.AutoCropButton.Visible = matlab.lang.OnOffSwitchState(~isCrop && isSeg);
             app.ViewDataButton.Enable = 'on';
             app.ManualsegmentationupdateButton.Visible = 'on';
             try
@@ -3069,6 +3469,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             try
                 app.TimeframeSpinnerLabel.Enable = 'on';
                 app.TimeframeSpinner.Enable = 'on';
+                if app.TimeframeSpinner.Value > app.nframes, app.TimeframeSpinner.Value = 1; end   % limit may have been extended by multi-cycle pathlines
                 app.TimeframeSpinner.Limits = [1,app.nframes];
                 app.CalculateMap.Enable = 'on';
                 app.TimeframeSpinner.Value = app.time_peak;
@@ -3133,6 +3534,8 @@ classdef FlowProcessing < matlab.apps.AppBase
                 app.flowPickIdx = [];
                 app.flowViewUserSet = false;
                 app.UpdatePlaneButton.Visible = 'off';
+                app.ViewCurrentVectorsCheckBox.Visible = 'off';
+                delete(findall(app.View3D_2,'Tag','flowPickVectors'));
                 if ~isempty(app.flowPulsatile_vol)
                     app.DisplayDistanceCheckbox.Enable = true;
                     app.DisplayDistanceCheckbox.Visible = 'on';
@@ -3496,6 +3899,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.TabGroup.SelectedTab = app.Maps;
             app.TimeframeSpinnerLabel.Enable = 'on';
             app.TimeframeSpinner.Enable = 'on';
+            if app.TimeframeSpinner.Value > app.nframes, app.TimeframeSpinner.Value = 1; end   % limit may have been extended by multi-cycle pathlines
             app.TimeframeSpinner.Limits = [1,app.nframes];
 
             app.CalculateMap.Enable = 'on';
@@ -3651,6 +4055,22 @@ classdef FlowProcessing < matlab.apps.AppBase
             data.center     = double(app.branchActual(idx,:));
             data.T          = double(app.vesselTangent(idx,:));
             data.V2         = double(app.tangent_V(idx,:));
+            % the dialog opens at the peak systolic frame
+            if ~isempty(app.time_peak) && isfinite(app.time_peak(1))
+                data.peakFrame = app.time_peak(1);
+            else
+                [~, data.peakFrame] = max(app.flowPulsatile_vol(lin,:));
+            end
+            % contour that was stored when this plane was applied before (hand-edited frames only)
+            data.storedMask   = [];
+            data.editedFrames = [];
+            nPxC = size(app.contours, 2);
+            Wc   = round(sqrt(nPxC));
+            if Wc*Wc == nPxC && numel(app.planeEdits) >= idx && ~isempty(app.planeEdits{idx})
+                data.storedMask   = reshape(double(app.contours(idx,:,:)), Wc, Wc, []);
+                data.editedFrames = app.planeEdits{idx};
+            end
+            data.onSaveVessel = @(name, Rv, info) app.registerVessel(idx, name, Rv, info);   % saved vessel -> drop-down next to 'Parameter'
             data.origFlow   = app.flowPulsatile_vol(lin,:);
             data.origArea   = app.area_val(idx,:);
             data.previewFcn = @(R) app.previewFlowPlane(idx, R);
@@ -3661,8 +4081,40 @@ classdef FlowProcessing < matlab.apps.AppBase
             T  = data.T / norm(data.T);
             V2 = data.V2 - dot(data.V2, T) * T;  V2 = V2 / norm(V2);
             app.planeEditor = editPlaneContour(data, idx);
-            app.planeGizmo  = PlaneGizmo(app.View3D_2, data.center, T, V2, cross(T, V2), ...
-                data.planeWidth, @(T, V2, V3) app.planeEditor.setBasis(T, V2, V3));
+            try
+                app.planeGizmo  = PlaneGizmo(app.View3D_2, data.center, T, V2, cross(T, V2), ...
+                    data.planeWidth, @(T, V2, V3) app.planeEditor.setBasis(T, V2, V3));
+            catch ME
+                try app.planeEditor.close(); catch, end        % no dialog without a gizmo
+                planeEditorActive(app);
+                rethrow(ME);
+            end
+        end
+
+        % Value changed function: ViewCurrentVectorsCheckBox
+        function ViewCurrentVectorsCheckBoxValueChanged(app, ~)
+            % show / hide the velocity vectors of the inspected contour (of the plane being edited, if any)
+            app.drawCurrentVectors(app.flowPickIdx, app.flowPreviewR);
+        end
+
+        function tf = planeEditorActive(app)
+            % true while the plane / contour dialog is really open. When it is gone without telling us
+            % (closed some other way, or an error while it was opening), the leftover state is cleaned up.
+            tf = false;
+            if ~isempty(app.planeEditor)
+                try
+                    tf = logical(app.planeEditor.isOpen());
+                catch
+                    tf = false;
+                end
+            end
+            if ~tf && (~isempty(app.planeEditor) || ~isempty(app.planeGizmo))
+                if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo), delete(app.planeGizmo); end
+                app.planeGizmo   = [];
+                app.planeEditor  = [];
+                app.flowPreviewR = [];
+                app.UpdatePlaneButton.Enable = 'on';
+            end
         end
 
         function finishPlaneEdit(app, idx, res)
@@ -3670,6 +4122,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             if ~isempty(app.planeGizmo) && isvalid(app.planeGizmo), delete(app.planeGizmo); end
             app.planeGizmo  = [];
             app.planeEditor = [];
+            app.flowPreviewR = [];
             app.UpdatePlaneButton.Enable = 'on';
             if isempty(res)
                 app.previewFlowPlane(idx, []);      % back to the stored contour
@@ -3682,10 +4135,12 @@ classdef FlowProcessing < matlab.apps.AppBase
             % show the contour of the plane being edited in the Flow tab 3D view
             % (R = [] restores the stored contour)
             ax3 = app.View3D_2;
+            app.flowPreviewR = R;
             delete(findall(ax3,'Tag','flowPickContour'));
             if ~isempty(R) && ~isempty(app.planeGizmo) && isvalid(app.planeGizmo)
                 app.planeGizmo.setBasis(R.T, R.V2, R.V3);
             end
+            app.drawCurrentVectors(idx, R);         % 'view current vectors' (if checked)
             if isempty(R)
                 [cx, cy, cz] = app.flowContourLine(idx);
             else
@@ -3717,6 +4172,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.flowPulsatile_vol(lin,:) = R.flow;
             app.flowPerHeartCycle_vol(lin) = sum(R.flow) * app.timeres / 1000;
 
+            % remember which frames were hand-edited, so the dialog shows them again next time
+            if isfield(R,'manualFrames'), app.planeEdits{idx} = R.manualFrames(:)'; else, app.planeEdits{idx} = []; end
+
             app.visPlaneKey = [];       % planes/contours in the Maps tab must be rebuilt
             view3D_wParams(app);
             plotWaveforms(app);         % also redraws the highlight of the inspected point
@@ -3737,6 +4195,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             end
             app.flowPickIdx = [];
             app.UpdatePlaneButton.Visible = 'off';
+            app.ViewCurrentVectorsCheckBox.Visible = 'off';
+            delete(findall(app.View3D_2,'Tag','flowPickVectors'));
             app.flowViewUserSet = false;
             app.View3D_2.CameraViewAngleMode = 'auto';
             plotWaveforms(app);
@@ -3811,8 +4271,13 @@ classdef FlowProcessing < matlab.apps.AppBase
                     currSeg_sm   = smooth3(double(currSeg_pick));
 
                     % Build figure matching reset3DSegmentationAndCenterline style
+                    % centered on the screen (the default position can lie partly above it)
+                    scrPick = get(groot, 'ScreenSize');
+                    wPick = min(900, scrPick(3) - 80);
+                    hPick = min(780, scrPick(4) - 140);
                     fig_pick = figure('Name','Pick centerline: click START then END, press Enter when done', ...
-                        'Color','w', 'NumberTitle','off');
+                        'Color','w', 'NumberTitle','off', ...
+                        'Position', [scrPick(1) + (scrPick(3) - wPick)/2, scrPick(2) + (scrPick(4) - hPick)/2, wPick, hPick]);
                     ax_pick = axes(fig_pick);
                     hold(ax_pick,'on');
 
@@ -4002,7 +4467,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 'Position', [100 100 900 780]);
 
             % 3D axes — slightly taller to make room for two sliders
-            ax3d = axes(fig, 'Units','normalized', 'Position',[0.05 0.22 0.90 0.75]);
+            ax3d = axes(fig, 'Units','normalized', 'Position',[0.05 0.22 0.90 0.69]);
             hold(ax3d,'on');
 
             % Segmentation surface (background, static)
@@ -4023,8 +4488,13 @@ classdef FlowProcessing < matlab.apps.AppBase
             view(ax3d,[0 0 -1]);
             camorbit(ax3d,app.rotAngles(2),app.rotAngles(1),[1 1 0]);
             legend(ax3d, {'Surface','Centerline','Start','End'}, 'Location','best');
-            title(ax3d, {'Adjust sliders, then click Accept', 'Drag in the view to rotate and check the planes are orthogonal to the centerline'});
-            rotate3d(fig, 'on');     % rotate cursor on from the start, to inspect plane orientation
+            % instructions: a fixed text box (an axes title would move with the 3D view)
+            uicontrol(fig, 'Style','text', 'Units','normalized', ...
+                'Position',[0.01 0.925 0.98 0.065], 'BackgroundColor','w', ...
+                'HorizontalAlignment','left', 'FontSize',11, ...
+                'String',{'Adjust the sliders, then click Accept.', ...
+                'Check that the planes are orthogonal to the centerline: left-drag = rotate | middle- or shift-drag = pan | wheel = zoom | double-click = reset view'});
+            enable3DShortcuts(ax3d);   % same mouse shortcuts as the 3D views of the app (rotate, pan, zoom)
 
             % --- slider row 1: smoothing --------------------------------
             uicontrol(fig, 'Style','text', 'Units','normalized', ...
@@ -4157,6 +4627,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             displayWaitBar = true;
             % Store the vessel tangent (plane normal)
             app.vesselTangent = Tangent_V;
+            app.planeEdits = {};        % new flow calculation: no hand-edited contours (saved vessels are kept)
 
             [app.flowPerHeartCycle_vol, app.flowPulsatile_vol, app.contours, app.tangent_V, app.area_val, ...
                 xf, yf, zf] = ...
@@ -4171,6 +4642,9 @@ classdef FlowProcessing < matlab.apps.AppBase
             % Also store frame-1 segmentation mask at each plane for seed point extraction
             app.contourCoords.seg       = app.contours(:,:,1);
             app.flowPerHeartCycle_vol = app.flowPerHeartCycle_vol*app.timeres/1000;
+
+            relocateVessels(app);        % saved vessels: find them on this centerline
+            updateVesselDropDown(app);
 
             % Enable flow-dependent UI
             app.DisplayDistanceCheckbox.Enable = true;
@@ -4202,6 +4676,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.flowViewUserSet = false;
             app.flowPickIdx = [];
             app.UpdatePlaneButton.Visible = 'off';
+            app.ViewCurrentVectorsCheckBox.Visible = 'off';
+            delete(findall(app.View3D_2,'Tag','flowPickVectors'));
             view3D_wParams(app);
             plotWaveforms(app);
 
@@ -4787,6 +5263,276 @@ classdef FlowProcessing < matlab.apps.AppBase
             plotWaveforms(app);
         end
 
+        % Value changed function: VesselDropDown
+        function VesselDropDownValueChanged(app, ~)
+            % go back to a vessel that was saved from the contour dialog
+            k = find(strcmp({app.savedVessels.name}, app.VesselDropDown.Value), 1);
+            if isempty(k), return, end
+            goToVessel(app, k);
+        end
+
+        % Button pushed function: VesselsButton
+        function VesselsButtonPushed(app, ~)
+            openVesselsWindow(app);
+        end
+
+        function goToVessel(app, k)
+            % highlight saved vessel k (its point on the current centerline, or the saved data)
+            if planeEditorActive(app)
+                try figure(app.planeEditor.fig); catch, end        % the dialog may be behind this window
+                uialert(app.FlowProcessingUIFigure, 'Close the plane / contour dialog first (Apply or Cancel). It has been brought to the front.', 'Vessel');
+                app.VesselDropDown.Value = '(select vessel)';
+                return
+            end
+            v = app.savedVessels(k);
+            if isfinite(v.idx) && v.idx >= 1 && v.idx <= size(app.branchActual,1)
+                highlightFlowPoint(app, v.idx);         % also overlays the saved waveform
+            else
+                showSavedVesselOffCenterline(app, k);   % not on the current centerline: saved data only
+                app.VesselDropDown.Value = v.name;
+            end
+        end
+
+        function openVesselsWindow(app)
+            % window with the list of saved vessels (check boxes to show several at once)
+            if ~isempty(app.vesselsWin) && app.vesselsWin.isOpen()
+                figure(app.vesselsWin.fig);
+                return
+            end
+            hh = struct( ...
+                'getVessels',    @() app.savedVessels, ...
+                'setShow',       @(k, tf) app.setVesselShow(k, tf), ...
+                'setAll',        @(tf) app.setAllVesselsShow(tf), ...
+                'goTo',          @(k) app.goToVessel(k), ...
+                'remove',        @(k) app.removeVessel(k), ...
+                'exportChecked', @() app.exportCheckedVessels());
+            app.vesselsWin = vesselsWindow(hh);
+        end
+
+        function refreshVesselsWindow(app)
+            if ~isempty(app.vesselsWin) && app.vesselsWin.isOpen()
+                app.vesselsWin.refresh();
+            end
+        end
+
+        function setVesselShow(app, k, tf)
+            app.savedVessels(k).show = logical(tf);
+            drawSavedVessels(app);
+            onVesselSourcesChanged(app);
+        end
+
+        function setAllVesselsShow(app, tf)
+            for k = 1:numel(app.savedVessels), app.savedVessels(k).show = logical(tf); end
+            drawSavedVessels(app);
+            onVesselSourcesChanged(app);
+        end
+
+        function removeVessel(app, k)
+            app.savedVessels(k) = [];
+            updateVesselDropDown(app);
+            drawSavedVessels(app);
+            onVesselSourcesChanged(app);
+        end
+
+        function exportCheckedVessels(app)
+            % one sheet per checked vessel
+            vs = app.savedVessels;
+            chk = find([vs.show]);
+            if isempty(chk)
+                uialert(app.FlowProcessingUIFigure, 'Check at least one vessel (column Show) to export.', 'Export');
+                return
+            end
+            folder = pwd;
+            if ~isempty(app.directory) && isfolder(app.directory), folder = app.directory; end
+            [file, path] = uiputfile({'*.xlsx', 'Excel workbook (*.xlsx)'}, ...
+                'Save the checked vessels to Excel (an existing file gets new sheets)', fullfile(folder, 'flow_waveforms.xlsx'));
+            if isequal(file, 0), return, end
+            filename = fullfile(path, file);
+            try
+                used = {};
+                for k = chk
+                    v = vs(k);
+                    sh = regexprep(v.name, '[\\/?*\[\]:]', '_');
+                    sh = sh(1:min(31, numel(sh)));
+                    if any(strcmpi(used, sh))                     % two names that end up the same
+                        v.name = sprintf('%s_%d', v.name(1:min(27, numel(v.name))), k);
+                    end
+                    used{end+1} = writeVesselExcel(filename, v); %#ok<AGROW>
+                end
+                uialert(app.FlowProcessingUIFigure, sprintf('Saved %d sheets to %s', numel(chk), filename), ...
+                    'Saved', 'Icon', 'success');
+            catch ME
+                uialert(app.FlowProcessingUIFigure, ['Could not write the Excel file: ' ME.message], 'Export failed');
+            end
+        end
+
+        function drawSavedVessels(app)
+            % checked saved vessels: contour in the 3D view and waveform in the waveform plot, in
+            % the colour of the vessel (waveform: flow, or mean velocity for the velocity parameters)
+            ax3 = app.View3D_2;
+            axW = app.WaveformsDisplay;
+            delete(findall(ax3,'Tag','savedVesselShow'));
+            delete(findall(axW,'Tag','savedVesselShow'));
+            try legend(axW, 'off'); catch, end
+            vs = app.savedVessels;
+            if isempty(vs) || isempty(app.flowPulsatile_vol), return, end
+            chk = find([vs.show]);
+            if isempty(chk), return, end
+            heldA = ishold(ax3);  hold(ax3,'on');
+            heldW = ishold(axW);  hold(axW,'on');
+            hl = gobjects(0);  nm = {};
+            for k = chk
+                v = vs(k);
+                col = v.color;
+                if numel(col) ~= 3, col = [0 0 0]; end
+                if ~isempty(v.mask)
+                    [~, tp] = max(v.flow);
+                    tp = min(max(tp, 1), size(v.mask, 3));
+                    [cx, cy, cz] = maskOutline3D(double(v.mask(:,:,tp)), double(v.Xr), double(v.Yc), double(v.Zs));
+                    if ~isempty(cx)
+                        plot3(ax3, cx, cy, cz, '-', 'Color', col, 'LineWidth', 3.5, ...
+                            'Tag','savedVesselShow', 'HitTest','off', 'PickableParts','none');
+                    end
+                end
+                if numel(v.center) == 3
+                    text(ax3, v.center(2)+3, v.center(1), v.center(3), v.name, ...
+                        'FontSize', 12, 'FontWeight','bold', 'Color', col, 'BackgroundColor','w', ...
+                        'EdgeColor', col, 'Margin', 2, 'Interpreter','none', 'Clipping','off', ...
+                        'Tag','savedVesselShow', 'HitTest','off', 'PickableParts','none');
+                end
+                if contains(app.ParameterDropDown.Value,'flow'), ws = v.flow; else, ws = v.meanV; end
+                if ~isempty(ws)
+                    hl(end+1) = plot(axW, v.time, ws, '-', 'Color', col, 'LineWidth', 3, ...
+                        'Tag','savedVesselShow', 'PickableParts','none'); %#ok<AGROW>
+                    nm{end+1} = v.name; %#ok<AGROW>
+                end
+            end
+            if ~isempty(hl)
+                try legend(axW, hl, nm, 'Location','best', 'Interpreter','none'); catch, end
+            end
+            if ~heldA, hold(ax3,'off'); end
+            if ~heldW, hold(axW,'off'); end
+        end
+
+        function registerVessel(app, idx, name, R, info)
+            % a vessel was saved (contour dialog, 'Save as vessel...'): remember its name, location,
+            % plane, contour and waveforms
+            vs = normalizeVessels(app, app.savedVessels);
+            v = struct('name', name, 'idx', idx, 'center', double(info.center(:)'), ...
+                'T', double(info.T(:)'), 'V2', double(info.V2(:)'), 'time', double(info.time(:)'), ...
+                'flow', double(R.flow(:)'), 'meanV', double(R.meanV(:)'), 'area', double(R.area(:)'), ...
+                'mask', logical(R.mask > 0.5), 'Xr', single(R.Xr), 'Yc', single(R.Yc), 'Zs', single(R.Zs), ...
+                'source', {info.source(:)}, 'angle', info.angle, 'show', false, 'color', []);
+            k = find(strcmp({vs.name}, name), 1);
+            if isempty(k)
+                k = numel(vs) + 1;
+                v.color = vesselColor(app, k);
+            else
+                v.show = vs(k).show;  v.color = vs(k).color;          % saved again under the same name
+            end
+            vs(k) = v;
+            app.savedVessels = vs;
+            updateVesselDropDown(app);
+            drawSavedVessels(app);
+            app.VesselDropDown.Value = name;
+            if v.show, onVesselSourcesChanged(app); end        % a shown vessel was saved again: new plane
+        end
+
+        function vs = normalizeVessels(app, vsIn)
+            % saved vessels with all fields (older app states only have name and idx)
+            tmpl = struct('name', '', 'idx', NaN, 'center', [], 'T', [], 'V2', [], 'time', [], ...
+                'flow', [], 'meanV', [], 'area', [], 'mask', [], 'Xr', [], 'Yc', [], 'Zs', [], ...
+                'source', {{}}, 'angle', [], 'show', false, 'color', []);
+            vs = repmat(tmpl, 1, numel(vsIn));
+            fn = fieldnames(tmpl);
+            for i = 1:numel(vsIn)
+                for j = 1:numel(fn)
+                    if isfield(vsIn, fn{j}), vs(i).(fn{j}) = vsIn(i).(fn{j}); end
+                end
+                if isempty(vs(i).show), vs(i).show = false; end
+                if numel(vs(i).color) ~= 3, vs(i).color = vesselColor(app, i); end
+            end
+        end
+
+        function c = vesselColor(~, k)
+            % colour of saved vessel number k
+            P = [0.000 0.447 0.741; 0.850 0.325 0.098; 0.929 0.694 0.125; 0.494 0.184 0.556; ...
+                 0.466 0.674 0.188; 0.301 0.745 0.933; 0.635 0.078 0.184; 0.250 0.250 0.250];
+            c = P(mod(k - 1, size(P, 1)) + 1, :);
+        end
+
+        function relocateVessels(app)
+            % after a new flow calculation: find the saved vessels on the new centerline (nearest
+            % centerline point within 5 mm of the saved location); NaN = not on this centerline
+            vs = normalizeVessels(app, app.savedVessels);
+            if isempty(app.branchActual), app.savedVessels = vs; return, end
+            vox = double(app.pixdim(1:3));
+            vox = vox(:)';
+            for i = 1:numel(vs)
+                if isempty(vs(i).center), continue, end       % old state without location: keep the point number
+                d = sqrt(sum(((double(app.branchActual(:,1:3)) - vs(i).center) .* vox).^2, 2));
+                [dm, j] = min(d);
+                if dm <= 5, vs(i).idx = j; else, vs(i).idx = NaN; end
+            end
+            app.savedVessels = vs;
+        end
+
+        function showSavedVesselOffCenterline(app, k)
+            % a saved vessel that is not on the current centerline: show its saved location, contour
+            % and waveform
+            v = app.savedVessels(k);
+            app.flowPickIdx = [];
+            app.UpdatePlaneButton.Visible = 'off';
+            app.ViewCurrentVectorsCheckBox.Visible = 'off';
+            ax3 = app.View3D_2;
+            delete(findall(ax3,'Tag','flowPickVectors'));
+            delete(findall(ax3,'Tag','flowPick'));
+            delete(findall(ax3,'Tag','flowPickText'));
+            delete(findall(ax3,'Tag','flowPickContour'));
+            col = [0.85 0 0.85];
+            held = ishold(ax3); hold(ax3,'on');
+            if numel(v.center) == 3
+                plot3(ax3, v.center(2), v.center(1), v.center(3), 'o', 'MarkerSize',14, 'LineWidth',2.5, ...
+                    'MarkerFaceColor',col, 'MarkerEdgeColor','k', 'Tag','flowPick', 'PickableParts','none');
+                text(ax3, v.center(2)+3, v.center(1), v.center(3), v.name, ...
+                    'FontSize',14, 'FontWeight','bold', 'Color','k', 'BackgroundColor','w', 'EdgeColor','k', ...
+                    'Margin',3, 'HorizontalAlignment','left', 'Clipping','off', ...
+                    'Tag','flowPickText', 'HitTest','off', 'PickableParts','none');
+            end
+            if ~isempty(v.mask)
+                [cx, cy, cz] = maskOutline3D(double(v.mask(:,:,1)), double(v.Xr), double(v.Yc), double(v.Zs));
+                if ~isempty(cx)
+                    plot3(ax3, cx, cy, cz, '-', 'Color',[col 0.6], 'LineWidth',3, ...
+                        'Tag','flowPickContour', 'HitTest','off', 'PickableParts','none');
+                end
+            end
+            if ~held, hold(ax3,'off'); end
+            applyCenterlineVisibility(app);
+
+            axW = app.WaveformsDisplay;
+            delete(findall(axW,'Tag','flowPickLine'));
+            delete(findall(axW,'Tag','flowSavedLine'));
+            held = ishold(axW); hold(axW,'on');
+            if contains(app.ParameterDropDown.Value,'flow'), ws = v.flow; else, ws = v.meanV; end
+            plot(axW, v.time, ws, '--', 'Color',col, 'LineWidth',3, 'Tag','flowSavedLine', 'PickableParts','none');
+            if ~held, hold(axW,'off'); end
+            title(axW, sprintf('%s: saved waveform (not on the current centerline)', v.name), 'FontSize',14);
+        end
+
+        function updateVesselDropDown(app)
+            % list of saved vessels in the drop-down next to 'Parameter' (visible once there is one)
+            names = {};
+            if ~isempty(app.savedVessels), names = {app.savedVessels.name}; end
+            app.VesselDropDown.Items = [{'(select vessel)'}, names];
+            on = ~isempty(names) && ~isempty(app.flowPulsatile_vol);
+            app.VesselDropDown.Visible = matlab.lang.OnOffSwitchState(on);
+            app.VesselDropDown.Enable  = matlab.lang.OnOffSwitchState(on);
+            app.VesselLabel.Visible    = matlab.lang.OnOffSwitchState(on);
+            app.VesselsButton.Visible  = matlab.lang.OnOffSwitchState(on);
+            app.VesselsButton.Enable   = matlab.lang.OnOffSwitchState(on);
+            refreshVesselsWindow(app);
+        end
+
         % Value changed function: ParameterDropDown
         function ParameterDropDownValueChanged(app, ~)
             view3D_wParams(app);
@@ -4861,7 +5607,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             axMap.XLimMode = 'manual';  axMap.YLimMode = 'manual';
             guard = onCleanup(@() finishPlayback(app, oldModes)); %#ok<NASGU>
 
-            nT     = app.nframes;
+            nT     = app.TimeframeSpinner.Limits(2);   % nframes, or all windows of multi-cycle pathlines
             fps    = app.PlayFPSSpinner.Value;
             frame0 = app.TimeframeSpinner.Value;     % frame at the start of the clock
             shown  = frame0;                         % frame currently on screen
@@ -5272,7 +6018,8 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.captureFastOK = true;
             % loop over time frames and record
             tm = zeros(1,4);                         % timing: vis update | map | capture | encode+write
-            for t = 1:app.nframes
+            nT = app.TimeframeSpinner.Limits(2);     % nframes, or all windows of multi-cycle pathlines
+            for t = 1:nT
                 tk = tic;
                 app.TimeframeSpinner.Value = t;
                 if t == 1
@@ -5323,7 +6070,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                     im = imresize(im, size0(1:2));
                 end
                 % add time label
-                im = insertText(im,[100 1],sprintf('t = %2.2f s', (t-1)*(app.timeres/1000)),'BoxColor','white','FontSize',18);
+                im = insertText(im,[100 1],sprintf('t = %2.2f s', (t-1)*(app.timeres/1000)/app.pathlineTimeFactor()),'BoxColor','white','FontSize',18);
 
                 % Turn image into indexed image (the gif format needs this)
                 % ('nodither': much faster than the default dithering)
@@ -5337,7 +6084,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 tm(4) = tm(4) + toc(tk);
             end
             fprintf(['Save animation, %d frames: vis update %.1f s | map %.1f s | ' ...
-                'capture %.1f s | encode+write %.1f s\n'], app.nframes, tm);
+                'capture %.1f s | encode+write %.1f s\n'], nT, tm);
             closeCaptureFigs(app);
 
             % turn back on
@@ -5580,7 +6327,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                                 end
                                 card_time2 = card_time(wFrames);
                                 % mark the selected part of the surface in the screenshot
-                                kV = 1; if numel(app.V_matrix) > 1, kV = app.TimeframeSpinner.Value; end
+                                kV = 1; if numel(app.V_matrix) > 1, kV = app.cardiacFrame(); end
                                 Vsel = app.V_matrix{kV}(selV,:);
                                 hold(app.MapPlot,'on');
                                 scatter3(app.MapPlot,Vsel(:,1),Vsel(:,2),Vsel(:,3),12,'k','filled','PickableParts','none');
@@ -5646,7 +6393,7 @@ classdef FlowProcessing < matlab.apps.AppBase
         % -----------------------------------------------------------------
         function map_var = computeMapROI(app, idx)
             nf = app.nframes;
-            t0 = app.TimeframeSpinner.Value;
+            t0 = app.cardiacFrame();
 
             % Rotate velocity once (rotation fixed for all frames)
             [~, currV_rot1, ~] = app.rotateVol3D( ...
@@ -5847,7 +6594,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 isPeakWSS = 1;
             end
 
-            t = app.TimeframeSpinner.Value;
+            t = app.cardiacFrame();
             % first save image with current ROI and time frame
             ff = getframe(app.FlowProcessingUIFigure, app.mapPanelRect());
             % Turn screenshot into image
@@ -6050,7 +6797,7 @@ classdef FlowProcessing < matlab.apps.AppBase
                 app.PeaksystoleEditField.Value = num2str(app.time_peak);
                 app.TimeframeSpinner_3.Value = app.time_peak;
             else
-                app.TimeframeSpinner_3.Value = app.TimeframeSpinner.Value;
+                app.TimeframeSpinner_3.Value = app.cardiacFrame();
             end
 
             % if we have been on this page before and already have a slice,
@@ -6415,6 +7162,9 @@ classdef FlowProcessing < matlab.apps.AppBase
         % Value changed function: VisOptionsDropDown
         function VisTypeDropDownValueChanged(app, ~)
             value = app.VisTypeDropDown.Value;
+            if ~strcmp(value,'Pathlines')
+                app.setTimeframeMax(app.nframes);   % multi-cycle pathlines may have extended it
+            end
             switch value
                 case 'Vectors'
                     app.VisOptionsApp.cutoffvaluesLabel.Text = 'vector scale';
@@ -6488,6 +7238,10 @@ classdef FlowProcessing < matlab.apps.AppBase
                     app.VisOptionsApp.PathlineReleaseLabel.Enable = 'off';
                     app.VisOptionsApp.PathlineReleaseEditField.Visible = 'off';
                     app.VisOptionsApp.PathlineReleaseEditField.Enable = 'off';
+                    app.VisOptionsApp.PathlineTimeInterpLabel.Visible = 'off';
+                    app.VisOptionsApp.PathlineTimeInterpLabel.Enable = 'off';
+                    app.VisOptionsApp.PathlineTimeInterpEditField.Visible = 'off';
+                    app.VisOptionsApp.PathlineTimeInterpEditField.Enable = 'off';
                     % the 3D surface would hide the slice: only 'none' / segmentation surface
                     app.VisOptionsApp.surfaceDropDown.Items = {'none','segmentation surface'};
                     app.VisOptionsApp.surfaceDropDown.Value = 'none';
@@ -6522,6 +7276,10 @@ classdef FlowProcessing < matlab.apps.AppBase
                     app.VisOptionsApp.PathlineReleaseLabel.Enable = 'off';
                     app.VisOptionsApp.PathlineReleaseEditField.Visible = 'off';
                     app.VisOptionsApp.PathlineReleaseEditField.Enable = 'off';
+                    app.VisOptionsApp.PathlineTimeInterpLabel.Visible = 'off';
+                    app.VisOptionsApp.PathlineTimeInterpLabel.Enable = 'off';
+                    app.VisOptionsApp.PathlineTimeInterpEditField.Visible = 'off';
+                    app.VisOptionsApp.PathlineTimeInterpEditField.Enable = 'off';
                     app.VisOptionsApp.surfaceDropDown.Items = {'none','3D surface','segmentation surface'};
                     app.VisTypeDropDown.Items = {'Vectors','Streamlines'};
                     % Pathlines not available in segmentation mode
@@ -6556,12 +7314,20 @@ classdef FlowProcessing < matlab.apps.AppBase
                     app.VisOptionsApp.PathlineReleaseLabel.Enable = 'on';
                     app.VisOptionsApp.PathlineReleaseEditField.Visible = 'on';
                     app.VisOptionsApp.PathlineReleaseEditField.Enable = 'on';
+                    app.VisOptionsApp.PathlineTimeInterpLabel.Visible = 'on';
+                    app.VisOptionsApp.PathlineTimeInterpLabel.Enable = 'on';
+                    app.VisOptionsApp.PathlineTimeInterpEditField.Visible = 'on';
+                    app.VisOptionsApp.PathlineTimeInterpEditField.Enable = 'on';
                     app.VisOptionsApp.VisPts_Label.Text = sprintf('contour points\n[1:%i]',length(app.branchActual));
+                    updateVisSourcesUI(app);
                     app.VisOptionsApp.surfaceDropDown.Items = {'none','3D surface','segmentation surface'};
                     if ~app.isSegmentationLoaded
                         app.VisOptionsApp.surfaceDropDown.Value = '3D surface';
                     end
                     app.VisTypeDropDown.Items = {'Vectors','Streamlines','Pathlines'};
+            end
+            if ~strcmp(app.VisTypeDropDown.Value,'Pathlines')
+                app.setTimeframeMax(app.nframes);
             end
             app.isStreamsChanged.Value = 1;
             app.isPathlinesChanged.Value = 1;
@@ -6663,6 +7429,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             % Create TabGroup
             app.TabGroup = uitabgroup(app.FlowProcessingUIFigure);
             app.TabGroup.TabLocation = 'bottom';
+            app.TabGroup.SelectionChangedFcn = createCallbackFcn(app, @TabGroupSelectionChanged, true);
             app.TabGroup.Position = [1 1 1234 760];
 
             % Create LoadingandPreprocessingTab
@@ -7582,7 +8349,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PlanewidthmmLabel.HorizontalAlignment = 'right';
             app.PlanewidthmmLabel.FontName = 'SansSerif';
             app.PlanewidthmmLabel.FontSize = 18;
-            app.PlanewidthmmLabel.Position = [875 697 151 22];
+            app.PlanewidthmmLabel.Position = [935 697 151 22];
             app.PlanewidthmmLabel.Text = 'Plane width (mm): ';
 
             % Create PlaneWidth
@@ -7590,7 +8357,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PlaneWidth.FontName = 'SansSerif';
             app.PlaneWidth.FontSize = 16;
             app.PlaneWidth.Tooltip = {'Width for flow contour planes'; '(between 5 and 100 mm)'};
-            app.PlaneWidth.Position = [1030 697 48 23];
+            app.PlaneWidth.Position = [1090 697 48 23];
             app.PlaneWidth.Value = '50';
 
             % Create WaveformsDisplay
@@ -7599,7 +8366,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             ylabel(app.WaveformsDisplay, 'flow (mL/s)')
             app.WaveformsDisplay.FontName = 'SansSerif';
             app.WaveformsDisplay.FontSize = 14;
-            app.WaveformsDisplay.Position = [470 269 711 232];
+            app.WaveformsDisplay.Position = [550 269 632 232];
 
             % Create PWVCalcDisplay
             app.PWVCalcDisplay = uiaxes(app.FlowandPulseWaveVelocityTab);
@@ -7607,7 +8374,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             ylabel(app.PWVCalcDisplay, 'distance (mm)')
             app.PWVCalcDisplay.FontName = 'SansSerif';
             app.PWVCalcDisplay.FontSize = 14;
-            app.PWVCalcDisplay.Position = [491 25 385 190];
+            app.PWVCalcDisplay.Position = [560 25 370 190];
 
             % Create SegmentationAndCenterline
             app.SegmentationAndCenterline = uipanel(app.FlowandPulseWaveVelocityTab);
@@ -7618,7 +8385,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.SegmentationAndCenterline.FontName = 'SansSerif';
             app.SegmentationAndCenterline.FontWeight = 'bold';
             app.SegmentationAndCenterline.FontSize = 16;
-            app.SegmentationAndCenterline.Position = [1 18 450 702];
+            app.SegmentationAndCenterline.Position = [1 18 535 702];
 
             % Create View3D_2
             app.View3D_2 = uiaxes(app.SegmentationAndCenterline);
@@ -7626,7 +8393,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.View3D_2.XTick = [];
             app.View3D_2.YColor = 'none';
             app.View3D_2.YTick = [];
-            app.View3D_2.Position = [1 0 459 669];
+            app.View3D_2.Position = [1 0 535 669];
             app.View3D_2.ButtonDownFcn = createCallbackFcn(app, @View3D_2ButtonDown, true);
             app.View3D_2.PickableParts = 'all';     % 'axis off' makes the axes invisible, and invisible axes ignore clicks otherwise
 
@@ -7645,9 +8412,20 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.UpdatePlaneButton.FontName = 'SansSerif';
             app.UpdatePlaneButton.FontSize = 14;
             app.UpdatePlaneButton.Tooltip = {'Adjust the plane orientation and contour at the inspected point'};
-            app.UpdatePlaneButton.Position = [291 636 160 30];
+            app.UpdatePlaneButton.Position = [366 636 160 30];
             app.UpdatePlaneButton.Text = 'Update plane/contour';
             app.UpdatePlaneButton.Visible = 'off';
+
+            % Create ViewCurrentVectorsCheckBox (shown once a centerline point has been clicked)
+            app.ViewCurrentVectorsCheckBox = uicheckbox(app.SegmentationAndCenterline);
+            app.ViewCurrentVectorsCheckBox.ValueChangedFcn = createCallbackFcn(app, @ViewCurrentVectorsCheckBoxValueChanged, true);
+            app.ViewCurrentVectorsCheckBox.Text = 'view current vectors';
+            app.ViewCurrentVectorsCheckBox.FontName = 'SansSerif';
+            app.ViewCurrentVectorsCheckBox.FontSize = 13;
+            app.ViewCurrentVectorsCheckBox.Tooltip = {'Show the velocity vectors on the contour of the inspected point (frame of peak flow through the contour)'; 'Use it while rotating the plane: the vectors should be perpendicular to the plane'; 'Spacing and length follow the vis options dialog (subsample, quiver cutoff values)'};
+            app.ViewCurrentVectorsCheckBox.Position = [8 640 160 22];
+            app.ViewCurrentVectorsCheckBox.Value = false;
+            app.ViewCurrentVectorsCheckBox.Visible = 'off';
 
             % Create Reset3DviewButton
             app.Reset3DviewButton = uibutton(app.SegmentationAndCenterline, 'push');
@@ -7655,8 +8433,18 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.Reset3DviewButton.FontName = 'SansSerif';
             app.Reset3DviewButton.FontSize = 14;
             app.Reset3DviewButton.Tooltip = {'Reset 3D view with overlaid branch number(s) '};
-            app.Reset3DviewButton.Position = [343 4 108 29];
+            app.Reset3DviewButton.Position = [418 4 108 29];
             app.Reset3DviewButton.Text = 'Reset 3D view';
+
+            % Create ShowCenterlineCheckBox
+            app.ShowCenterlineCheckBox = uicheckbox(app.SegmentationAndCenterline);
+            app.ShowCenterlineCheckBox.ValueChangedFcn = createCallbackFcn(app, @ShowCenterlineCheckBoxValueChanged, true);
+            app.ShowCenterlineCheckBox.Text = 'show centerline';
+            app.ShowCenterlineCheckBox.FontName = 'SansSerif';
+            app.ShowCenterlineCheckBox.FontSize = 14;
+            app.ShowCenterlineCheckBox.Tooltip = {'Show / hide the centerline coloured by the parameter (with its point numbers, colorbar and the marker of the inspected point)'; 'Unchecked: clean view of the vessel surface and the saved vessels (Vessels... list)'};
+            app.ShowCenterlineCheckBox.Value = true;
+            app.ShowCenterlineCheckBox.Position = [243 7 140 22];
 
             % Create DisplayDistanceCheckbox
             app.DisplayDistanceCheckbox = uicheckbox(app.SegmentationAndCenterline);
@@ -7673,7 +8461,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.ParameterLabel.FontName = 'SansSerif';
             app.ParameterLabel.FontSize = 14;
             app.ParameterLabel.Visible = 'off';
-            app.ParameterLabel.Position = [95 37 75 22];
+            app.ParameterLabel.Position = [52 37 86 22];
             app.ParameterLabel.Text = 'Parameter:';
 
             % Create ParameterDropDown
@@ -7684,8 +8472,40 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.ParameterDropDown.Visible = 'off';
             app.ParameterDropDown.FontName = 'SansSerif';
             app.ParameterDropDown.FontSize = 14;
-            app.ParameterDropDown.Position = [185 37 162 22];
+            app.ParameterDropDown.Position = [140 37 118 22];
             app.ParameterDropDown.Value = 'total flow';
+
+            % Create VesselLabel
+            app.VesselLabel = uilabel(app.SegmentationAndCenterline);
+            app.VesselLabel.HorizontalAlignment = 'right';
+            app.VesselLabel.FontName = 'SansSerif';
+            app.VesselLabel.FontSize = 14;
+            app.VesselLabel.Visible = 'off';
+            app.VesselLabel.Position = [261 37 70 22];
+            app.VesselLabel.Text = 'Vessel:';
+
+            % Create VesselDropDown
+            app.VesselDropDown = uidropdown(app.SegmentationAndCenterline);
+            app.VesselDropDown.Items = {'(select vessel)'};
+            app.VesselDropDown.ValueChangedFcn = createCallbackFcn(app, @VesselDropDownValueChanged, true);
+            app.VesselDropDown.Enable = 'off';
+            app.VesselDropDown.Visible = 'off';
+            app.VesselDropDown.FontName = 'SansSerif';
+            app.VesselDropDown.FontSize = 14;
+            app.VesselDropDown.Tooltip = 'Vessels saved from the contour dialog (Save as vessel): jump to that centerline point';
+            app.VesselDropDown.Position = [333 37 100 22];
+            app.VesselDropDown.Value = '(select vessel)';
+
+            % Create VesselsButton (list of the saved vessels: show several at once, export)
+            app.VesselsButton = uibutton(app.SegmentationAndCenterline, 'push');
+            app.VesselsButton.ButtonPushedFcn = createCallbackFcn(app, @VesselsButtonPushed, true);
+            app.VesselsButton.FontName = 'SansSerif';
+            app.VesselsButton.FontSize = 13;
+            app.VesselsButton.Enable = 'off';
+            app.VesselsButton.Visible = 'off';
+            app.VesselsButton.Tooltip = {'List of the saved vessels: show several at once (3D view and waveforms), go to one, export to Excel'};
+            app.VesselsButton.Position = [437 37 78 22];
+            app.VesselsButton.Text = 'Vessels...';
 
             % Create BranchNumberTitle
             app.BranchNumberTitle = uilabel(app.FlowandPulseWaveVelocityTab);
@@ -7693,7 +8513,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.BranchNumberTitle.FontName = 'SansSerif';
             app.BranchNumberTitle.FontSize = 18;
             app.BranchNumberTitle.FontWeight = 'bold';
-            app.BranchNumberTitle.Position = [537 696 209 22];
+            app.BranchNumberTitle.Position = [617 696 209 22];
             app.BranchNumberTitle.Text = 'Set branches for vessel';
 
             % Create CheckcenterlinecalculateflowButton
@@ -7702,7 +8522,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.CheckcenterlinecalculateflowButton.FontName = 'SansSerif';
             app.CheckcenterlinecalculateflowButton.FontSize = 18;
             app.CheckcenterlinecalculateflowButton.Tooltip = {'for selected branches, calculate all flows'};
-            app.CheckcenterlinecalculateflowButton.Position = [805 590 271 29];
+            app.CheckcenterlinecalculateflowButton.Position = [860 590 271 29];
             app.CheckcenterlinecalculateflowButton.Text = 'Check centerline, calculate flow';
 
             % Create PWVPointsTitle
@@ -7711,7 +8531,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PWVPointsTitle.FontName = 'SansSerif';
             app.PWVPointsTitle.FontSize = 18;
             app.PWVPointsTitle.FontWeight = 'bold';
-            app.PWVPointsTitle.Position = [866 556 264 22];
+            app.PWVPointsTitle.Position = [900 556 264 22];
             app.PWVPointsTitle.Text = 'Set PWV measurement points';
 
             % Create PWVPointsLabel
@@ -7719,7 +8539,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PWVPointsLabel.HorizontalAlignment = 'right';
             app.PWVPointsLabel.FontName = 'SansSerif';
             app.PWVPointsLabel.FontSize = 18;
-            app.PWVPointsLabel.Position = [775 522 248 22];
+            app.PWVPointsLabel.Position = [840 522 200 22];
             app.PWVPointsLabel.Text = 'PWV points: ';
 
             % Create PWVPoints
@@ -7727,7 +8547,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PWVPoints.FontName = 'SansSerif';
             app.PWVPoints.FontSize = 16;
             app.PWVPoints.Tooltip = {'Centerline point labels used for PWV calculation. '};
-            app.PWVPoints.Position = [1027 522 106 23];
+            app.PWVPoints.Position = [1044 522 106 23];
 
             % Create PlotWaveformsButton
             app.PlotWaveformsButton = uibutton(app.FlowandPulseWaveVelocityTab, 'push');
@@ -7735,7 +8555,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PlotWaveformsButton.FontName = 'SansSerif';
             app.PlotWaveformsButton.FontSize = 18;
             app.PlotWaveformsButton.Tooltip = {'view waveforms for currently selected points'};
-            app.PlotWaveformsButton.Position = [539 522 216 29];
+            app.PlotWaveformsButton.Position = [619 522 216 29];
             app.PlotWaveformsButton.Text = 'Examine flow waveforms';
 
             % Create CalculatePWV
@@ -7743,7 +8563,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.CalculatePWV.ButtonPushedFcn = createCallbackFcn(app, @CalculatePWVButtonPushed, true);
             app.CalculatePWV.FontSize = 18;
             app.CalculatePWV.Tooltip = {'(re-)calculate PWV for currently selected points'};
-            app.CalculatePWV.Position = [690 216 137 29];
+            app.CalculatePWV.Position = [742 216 137 29];
             app.CalculatePWV.Text = 'Calculate PWV';
 
             % Create PWVType
@@ -7751,7 +8571,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PWVType.Items = {'Cross-correlation', 'Wavelet', 'Maximum likelihood', 'Jarvis XCorr'};
             app.PWVType.FontName = 'ZapfDingbats';
             app.PWVType.FontSize = 14;
-            app.PWVType.Position = [506 219 174 22];
+            app.PWVType.Position = [560 219 174 22];
             app.PWVType.Value = 'Wavelet';
             app.PWVType.ValueChangedFcn = createCallbackFcn(app, @PWVTypeValueChanged, true);
 
@@ -7761,7 +8581,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PWVDisplayTitle.FontName = 'SansSerif';
             app.PWVDisplayTitle.FontSize = 18;
             app.PWVDisplayTitle.FontWeight = 'bold';
-            app.PWVDisplayTitle.Position = [952 212 192 22];
+            app.PWVDisplayTitle.Position = [992 212 192 22];
             app.PWVDisplayTitle.Text = 'Calculated PWV (m/s)';
 
             % Create PWVDisplay
@@ -7771,7 +8591,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PWVDisplay.FontName = 'ZapfDingbats';
             app.PWVDisplay.FontSize = 18;
             app.PWVDisplay.Tooltip = {''};
-            app.PWVDisplay.Position = [1008 178 80 26];
+            app.PWVDisplay.Position = [1048 178 80 26];
 
             % Create SavingTitle
             app.SavingTitle = uilabel(app.FlowandPulseWaveVelocityTab);
@@ -7779,7 +8599,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.SavingTitle.FontName = 'SansSerif';
             app.SavingTitle.FontSize = 18;
             app.SavingTitle.FontWeight = 'bold';
-            app.SavingTitle.Position = [1008 97 65 22];
+            app.SavingTitle.Position = [1048 97 65 22];
             app.SavingTitle.Text = 'Saving';
 
             % Create SaveResultsCallback
@@ -7787,7 +8607,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.SaveResultsCallback.ButtonPushedFcn = createCallbackFcn(app, @SaveResultsCallbackButtonPushed, true);
             app.SaveResultsCallback.FontName = 'SansSerif';
             app.SaveResultsCallback.FontSize = 18;
-            app.SaveResultsCallback.Position = [991 25 100 29];
+            app.SaveResultsCallback.Position = [1031 25 100 29];
             app.SaveResultsCallback.Text = 'Save';
 
             % Create SaveName
@@ -7795,7 +8615,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.SaveName.Items = {'Global PWV', 'Ascending Aorta', 'Descending Aorta', 'Left Carotid', 'Right Carotid'};
             app.SaveName.FontName = 'SansSerif';
             app.SaveName.FontSize = 10;
-            app.SaveName.Position = [971 66 140 22];
+            app.SaveName.Position = [1011 66 140 22];
             app.SaveName.Value = 'Global PWV';
 
             % Create FlipBranch1
@@ -7804,7 +8624,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.FlipBranch1.Text = 'Flip branch';
             app.FlipBranch1.FontName = 'SansSerif';
             app.FlipBranch1.FontSize = 14;
-            app.FlipBranch1.Position = [685 664 91 22];
+            app.FlipBranch1.Position = [765 664 91 22];
 
             % Create BranchDropDownLabel
             app.BranchDropDownLabel = uilabel(app.FlowandPulseWaveVelocityTab);
@@ -7812,7 +8632,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.BranchDropDownLabel.FontName = 'SansSerif';
             app.BranchDropDownLabel.FontSize = 16;
             app.BranchDropDownLabel.Tooltip = {''};
-            app.BranchDropDownLabel.Position = [537 664 70 22];
+            app.BranchDropDownLabel.Position = [617 664 70 22];
             app.BranchDropDownLabel.Text = 'Branch 1';
 
             % Create BranchDropDown
@@ -7821,7 +8641,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.BranchDropDown.Tooltip = {''};
             app.BranchDropDown.FontName = 'SansSerif';
             app.BranchDropDown.FontSize = 16;
-            app.BranchDropDown.Position = [617 664 51 22];
+            app.BranchDropDown.Position = [697 664 51 22];
             app.BranchDropDown.Value = '1';
 
             % Create deleteBranch2
@@ -7835,7 +8655,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.deleteBranch2.FontColor = [1 0 0];
             app.deleteBranch2.Visible = 'off';
             app.deleteBranch2.Tooltip = {'remove this branch from list'};
-            app.deleteBranch2.Position = [506 632 25 25];
+            app.deleteBranch2.Position = [586 632 25 25];
             app.deleteBranch2.Text = 'X';
 
             % Create FlipBranch1_2
@@ -7845,7 +8665,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.FlipBranch1_2.Text = 'Flip branch';
             app.FlipBranch1_2.FontName = 'SansSerif';
             app.FlipBranch1_2.FontSize = 14;
-            app.FlipBranch1_2.Position = [685 633 91 22];
+            app.FlipBranch1_2.Position = [765 633 91 22];
 
             % Create Branch2Label
             app.Branch2Label = uilabel(app.FlowandPulseWaveVelocityTab);
@@ -7854,7 +8674,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.Branch2Label.FontSize = 16;
             app.Branch2Label.Visible = 'off';
             app.Branch2Label.Tooltip = {''};
-            app.Branch2Label.Position = [537 633 70 22];
+            app.Branch2Label.Position = [617 633 70 22];
             app.Branch2Label.Text = 'Branch 2';
 
             % Create BranchDropDown_2
@@ -7864,7 +8684,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.BranchDropDown_2.Tooltip = {''};
             app.BranchDropDown_2.FontName = 'SansSerif';
             app.BranchDropDown_2.FontSize = 16;
-            app.BranchDropDown_2.Position = [617 633 51 22];
+            app.BranchDropDown_2.Position = [697 633 51 22];
             app.BranchDropDown_2.Value = '1';
 
             % Create AddbranchButton
@@ -7873,7 +8693,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.AddbranchButton.FontName = 'SansSerif';
             app.AddbranchButton.FontSize = 14;
             app.AddbranchButton.Tooltip = {'Push to concatenate multiple branches (up to 4)'};
-            app.AddbranchButton.Position = [774 696 90 24];
+            app.AddbranchButton.Position = [844 696 90 24];
             app.AddbranchButton.Text = 'Add branch';
 
             % Create deleteBranch3
@@ -7887,7 +8707,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.deleteBranch3.FontColor = [1 0 0];
             app.deleteBranch3.Visible = 'off';
             app.deleteBranch3.Tooltip = {'remove this branch from list'};
-            app.deleteBranch3.Position = [506 600 25 25];
+            app.deleteBranch3.Position = [586 600 25 25];
             app.deleteBranch3.Text = 'X';
 
             % Create FlipBranch1_3
@@ -7897,7 +8717,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.FlipBranch1_3.Text = 'Flip branch';
             app.FlipBranch1_3.FontName = 'SansSerif';
             app.FlipBranch1_3.FontSize = 14;
-            app.FlipBranch1_3.Position = [685 601 91 22];
+            app.FlipBranch1_3.Position = [765 601 91 22];
 
             % Create Branch3Label
             app.Branch3Label = uilabel(app.FlowandPulseWaveVelocityTab);
@@ -7906,7 +8726,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.Branch3Label.FontSize = 16;
             app.Branch3Label.Visible = 'off';
             app.Branch3Label.Tooltip = {''};
-            app.Branch3Label.Position = [537 601 70 22];
+            app.Branch3Label.Position = [617 601 70 22];
             app.Branch3Label.Text = 'Branch 3';
 
             % Create BranchDropDown_3
@@ -7916,7 +8736,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.BranchDropDown_3.Tooltip = {''};
             app.BranchDropDown_3.FontName = 'SansSerif';
             app.BranchDropDown_3.FontSize = 16;
-            app.BranchDropDown_3.Position = [617 601 51 22];
+            app.BranchDropDown_3.Position = [697 601 51 22];
             app.BranchDropDown_3.Value = '1';
 
             % Create FlipBranch1_4
@@ -7926,7 +8746,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.FlipBranch1_4.Text = 'Flip branch';
             app.FlipBranch1_4.FontName = 'SansSerif';
             app.FlipBranch1_4.FontSize = 14;
-            app.FlipBranch1_4.Position = [685 570 91 22];
+            app.FlipBranch1_4.Position = [765 570 91 22];
 
             % Create Branch4Label
             app.Branch4Label = uilabel(app.FlowandPulseWaveVelocityTab);
@@ -7935,7 +8755,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.Branch4Label.FontSize = 16;
             app.Branch4Label.Visible = 'off';
             app.Branch4Label.Tooltip = {''};
-            app.Branch4Label.Position = [537 570 70 22];
+            app.Branch4Label.Position = [617 570 70 22];
             app.Branch4Label.Text = 'Branch 4';
 
             % Create BranchDropDown_4
@@ -7945,7 +8765,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.BranchDropDown_4.Tooltip = {''};
             app.BranchDropDown_4.FontName = 'SansSerif';
             app.BranchDropDown_4.FontSize = 16;
-            app.BranchDropDown_4.Position = [617 570 51 22];
+            app.BranchDropDown_4.Position = [697 570 51 22];
             app.BranchDropDown_4.Value = '1';
 
             % Create deleteBranch4
@@ -7959,7 +8779,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.deleteBranch4.FontColor = [1 0 0];
             app.deleteBranch4.Visible = 'off';
             app.deleteBranch4.Tooltip = {'remove this branch from list'};
-            app.deleteBranch4.Position = [506 569 25 25];
+            app.deleteBranch4.Position = [586 569 25 25];
             app.deleteBranch4.Text = 'X';
 
             % Create PWVDisplayTitle_2
@@ -7968,7 +8788,7 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.PWVDisplayTitle_2.FontName = 'SansSerif';
             app.PWVDisplayTitle_2.FontSize = 14;
             app.PWVDisplayTitle_2.FontWeight = 'bold';
-            app.PWVDisplayTitle_2.Position = [1022 152 53 22];
+            app.PWVDisplayTitle_2.Position = [1062 152 53 22];
             app.PWVDisplayTitle_2.Text = ['R' char(178)];
 
             % Create R2Display
@@ -7978,14 +8798,14 @@ classdef FlowProcessing < matlab.apps.AppBase
             app.R2Display.FontName = 'ZapfDingbats';
             app.R2Display.FontSize = 18;
             app.R2Display.Tooltip = {''};
-            app.R2Display.Position = [1008 126 80 26];
+            app.R2Display.Position = [1048 126 80 26];
 
             % Create findBestFit_checkbox
             app.findBestFit_checkbox = uicheckbox(app.FlowandPulseWaveVelocityTab);
             app.findBestFit_checkbox.Tooltip = {'If checked, multiple PWV are performed and the one with best R2 is reported to user. Only for Wavelet and Cross-correlation'};
             app.findBestFit_checkbox.Text = 'Find best fit';
             app.findBestFit_checkbox.FontSize = 14;
-            app.findBestFit_checkbox.Position = [840 218 94 22];
+            app.findBestFit_checkbox.Position = [890 218 94 22];
 
             % Create ResetWorkSpace
             app.ManageWorkspace = uitab(app.TabGroup);

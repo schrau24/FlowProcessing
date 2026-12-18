@@ -21,7 +21,7 @@ V2(shift_pts) = -Tangent_V(max_pts);
 N = repmat(sqrt(sum(abs(V2).^2,2)),[1 3]);
 V2 = V2./N;
 %Third vector that is normalized
-V3 = cross(Tangent_V,V2);
+V3 = cross(Tangent_V,V2,2);   % along the rows: without dim, a 3x3 input (3 planes) is crossed along the columns
 
 % Get the full tangent plane for all the points
 Side = planeWidth;

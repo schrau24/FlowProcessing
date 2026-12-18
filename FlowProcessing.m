@@ -3127,21 +3127,30 @@ classdef FlowProcessing < matlab.apps.AppBase
         function LoadDataButtonPushed(app, ~)
             clc;
 
-            list = {'Philips .rec','Philips dicom', 'mrStruct .mat','Siemens dicom','GE dicom','United Imaging dicom'};
+            list = {'DICOM (any vendor)','Philips .rec','mrStruct .mat'};
             [indx,tf] = listdlg('PromptString',{'4D flow file type',...
                 'Only one file can be selected',''},...
                 'SelectionMode','single','ListString',list);
+            if ~tf, return; end
             filetype = list{indx};
 
+            loadInfo = [];      % what the loader found (DICOM): summary lines and fallback warnings
             switch filetype
+                case 'DICOM (any vendor)'
+                    % any vendor, any folder structure below the selected folder
+                    directory = uigetdir('', 'Select the parent folder of the 4D flow DICOMs');
+                    if isequal(directory, 0), return; end
+                    try
+                        [app.nframes, app.res, app.fov, app.pixdim, app.timeres, app.v, app.MAG, ...
+                            app.magWeightVel, app.angio, app.vMean, app.VENC, app.ori, loadInfo] = loadDicom4DFlow(directory);
+                    catch ME
+                        if strcmp(ME.identifier, 'loadDicom4DFlow:cancelled'), return; end     % no scan selected
+                        rethrow(ME);
+                    end
                 case 'Philips .rec'
                     [filename,directory] = uigetfile('*.rec','Select Reconstructed Data');
                     [app.nframes, app.res, app.fov, app.pixdim, app.timeres, app.v, app.MAG, ...
                         app.magWeightVel, app.angio, app.vMean, app.VENC, app.ori] = loadPARREC(directory, filename);
-                case 'Philips dicom'
-                    directory = uigetdir('Select parent Philips dicom directory (with 4 subfolders)');
-                    [app.nframes, app.res, app.fov, app.pixdim, app.timeres, app.v, app.MAG, ...
-                        app.magWeightVel, app.angio, app.vMean, app.VENC, app.ori] = loadPhilipsDicom(directory);
                 case 'mrStruct .mat'
                     [filename,directory] = uigetfile('*.mat','Select Reconstructed Data');
                     % quick check that both files exist
@@ -3150,31 +3159,6 @@ classdef FlowProcessing < matlab.apps.AppBase
                     end
                     [app.directory, app.nframes, app.res, app.fov, app.pixdim, app.timeres, app.v, app.MAG, ...
                         app.magWeightVel, app.angio, app.vMean, app.VENC, app.ori] = loadMrStruct(directory);
-                case 'Siemens dicom'
-                    directory = uigetdir('Select parent Siemens dicom directory (with 4 subfolders)');
-                    % quick check that all directories exist
-                    if length(dir(directory)) ~= 6 % includes . and ..
-                        error('directory does not contain 4 subfolders (with Siemens dicoms)');
-                    end
-                    [app.nframes, app.res, app.fov, app.pixdim, app.timeres, app.v, app.MAG, ...
-                        app.magWeightVel, app.angio, app.vMean, app.VENC, app.ori] = loadSiemensDicom(directory);
-                case 'GE dicom'
-                    directory = uigetdir('Select parent GE dicom directory (with 4 subfolders)');
-                    % quick check that all directories exist
-                    if length(dir(directory)) ~= 6 % inclues . and ..
-                        error('directory does not contain 4 subfolders (with GE dicoms)');
-                    end
-                    [app.nframes, app.res, app.fov, app.pixdim, app.timeres, app.v, app.MAG, ...
-                        app.magWeightVel, app.angio, app.vMean, app.VENC, app.ori] = loadGEDicom(directory);
-
-                case 'United Imaging dicom'
-                    directory = uigetdir('Select parent United Imaging dicom directory (with 4 subfolders)');
-                    % quick check that all directories exist
-                    if length(dir(directory)) ~= 6 % inclues . and ..
-                        error('directory does not contain 4 subfolders (with United Imaging dicoms)');
-                    end
-                    [app.nframes, app.res, app.fov, app.pixdim, app.timeres, app.v, app.MAG, ...
-                        app.magWeightVel, app.angio, app.vMean, app.VENC, app.ori] = loadUnitedImagingDicom(directory);
             end
             app.directory = directory;
 
@@ -3189,6 +3173,20 @@ classdef FlowProcessing < matlab.apps.AppBase
                 cellstr([num2str(round(app.pixdim(1),1)) ' x ' num2str(round(app.pixdim(2),1)) ' x ' num2str(round(app.pixdim(3),1))]),...
                 cellstr(num2str(app.timeres)),cellstr(num2str(app.nframes)), cellstr(num2str(app.VENC/10)));
 
+            % what the DICOM loader found: summary as the tooltip of the scan info, and a warning
+            % when it had to fall back on an assumption (directions, VENC, magnitude)
+            if isprop(app.ScanInfoTable, 'Tooltip')
+                if isempty(loadInfo)
+                    app.ScanInfoTable.Tooltip = '';
+                else
+                    app.ScanInfoTable.Tooltip = loadInfo.summary;
+                end
+            end
+            if ~isempty(loadInfo) && ~isempty(loadInfo.warnings)
+                uialert(app.FlowProcessingUIFigure, strjoin(strcat({'- '}, loadInfo.warnings), newline), ...
+                    'Check the loaded data', 'Icon', 'warning');
+            end
+
             app.DataDirectoryEditField.Value = app.directory;
             % crop info
             app.CropInfoTable.Data = cat(1,cellstr([num2str(1) ' to ' num2str(app.res(1))]),...
@@ -3197,7 +3195,6 @@ classdef FlowProcessing < matlab.apps.AppBase
 
             updateMIPs(app);
 
-            clc;
             disp('View 3D Vasculature')
 
             normed_MIP = app.angio./max(app.angio(:));

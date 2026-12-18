@@ -16,9 +16,8 @@ This software builds from previous work, and the use of this tool should be asso
    1. [Installation](#installation)
    2. [Data needed](#data-needed)
       1. [Philips par/rec](#philips-parrec)
-      2. [Philips dicom](#philips-dicom)
-      3. [Siemens dicom](#siemens-dicom)
-      4. [mrStruct](#mrstruct) 
+      2. [DICOM (any vendor)](#dicom)
+      3. [mrStruct](#mrstruct) 
    3. [Starting the tool](#starting-the-tool)
 3. [Loading and Preprocessing tab](#loading-preprocessing)
    1. [Load Data](#load-data)
@@ -65,7 +64,7 @@ Additionally, the use of this software requires the following Matlab toolboxes:
 - Computer Vision Toolbox
 
 ### Data needed  <a name="data-needed"></a>
-The tool optionally works on 4D flow in different formats, listed and explained below (Philips .rec, Philips dicom, Siemens dicom, GE dicom, United Imaging dicom, mrStruct). For other formats, please contact e.m.schrauben@amsterdamumc.nl to update functionality.
+The tool optionally works on 4D flow in different formats, listed and explained below (DICOM from Philips, Siemens, GE or United Imaging; Philips .par/.rec; mrStruct). For other formats, please contact e.m.schrauben@amsterdamumc.nl to update functionality.
 
 The anatomical orientation (the labels of the orientation marker in the 3D views) and the velocity directions are derived from the file headers (for Philips .par/.rec files from the per-slice orientation, for dicoms from the image orientation and the velocity encoding information). If the vectors in the Maps tab look wrong for your data, the `Flip vx`, `Flip vy` and `Flip vz` checkboxes on the Maps tab flip the corresponding velocity direction.
 #### Philips .par / .rec <a name="philips-parrec"></a> 
@@ -76,21 +75,14 @@ SUBJECTID or other identifier_3.par, SUBJECTID or other identifier_3.rec
 
 Note: some delayed reconstructed Philips .par / .rec data does not fit this data structure. The tool will try to parse the different .par files and load them accordingly.
 
-#### Philips dicom <a name="philips-dicom"></a> 
-Reconstructed Philips .dcm files can be recursively loaded in (note, this option can be time-consuming). All files should be located within 4 folders with the following format:\
-one folder with the magnitude dicoms, and 3 folders with the separate velocity directions\
-note the naming of these folders does not matter as velocity information is gathered directly from the dicom headers
+#### DICOM (any vendor) <a name="dicom"></a> 
+Reconstructed 4D flow .dcm files from Philips, Siemens, GE and United Imaging scanners are loaded with one option. Select the parent folder of the scan: all files below it are read, with any folder structure (one folder per series, everything in one folder, Mag / Phase folders, ...). Both classic (one image per file) and enhanced (multi-frame) DICOM are supported.
 
-#### Siemens dicom <a name="siemens-dicom"></a> 
-Reconstructed Siemens .dcm files can be recursively loaded in (note, this option can be time-consuming). All files should be located within 4 folders with the following format:\
-one folder with the magnitude dicoms, and 3 folders with the separate velocity directions\
-note the naming of these folders does not matter as velocity information is gathered directly from the dicom headers
+The tool finds the magnitude and the 3 velocity encoding directions from the dicom headers (image type, velocity encoding direction and VENC, including the Philips and Siemens private tags), so the naming and order of the files and folders do not matter. Other series in the folder (for example localizers) are ignored when their geometry differs from the 4D flow scan. Oblique acquisitions are supported: the measured velocities are projected on the image axes.
 
-#### GE dicom <a name="ge-dicom"></a> 
-Reconstructed GE .dcm files are loaded in the same way as Siemens dicom: one parent folder containing 4 subfolders (magnitude plus the 3 velocity directions).
+If the folder holds more than one 4D flow scan (for example a repeated scan), a list is shown to choose the scan to load.
 
-#### United Imaging dicom <a name="ui-dicom"></a> 
-Reconstructed United Imaging .dcm files are loaded in the same way as Siemens dicom: one parent folder containing 4 subfolders (magnitude plus the 3 velocity directions).
+The Matlab command window shows what was found (vendor, matrix size, the encoding direction and VENC of each velocity series). The same summary is shown when hovering over the scan information table, and a warning appears when the loader had to make an assumption (velocity directions not in the headers, VENC not found, no magnitude images), so the loaded data can be checked. Reading many files takes some time; with the Parallel Computing Toolbox the files are read in parallel.
 
 #### Pre-processed mrStruct files <a name="mrstruct"></a> 
 Pre-processed mrStruct files, which are exported from the Northwestern Matlab based tool, consist of a mag_struct.mat and vel_struct.mat, which load directly into this tool.\
@@ -105,7 +97,7 @@ Within Matlab, navigate to the folder containing FlowProcessing.m. Type this int
 <img src="img2.png?raw=true" width="450px">
 
 Click `Load 4D flow Data` \
-You will be prompted: first to select the file type to load, and second to select either the file (Philips - one of the reconstructed .rec files, mrStruct files) or folder (Philips dicom, Siemens dicom).
+You will be prompted: first to select the file type to load, and second to select either the file (Philips - one of the reconstructed .rec files, mrStruct files) or folder (DICOM: the parent folder of the scan).
 
 After loading completion, the tool 4D flow acquisition image information is displayed, as well as axial, coronal, and sagittal maximum intensity projections using a calculated angiographic image. An automated thresh-holding of the angiogram is used to display a 3D isosurface within the field of view. The 3D view can be rotated by dragging with the mouse, zoomed with the scroll wheel, and reset with the `Reset view` button (or the `r` key); see [Navigating the 3D viewers](#viewer-navigation):
 

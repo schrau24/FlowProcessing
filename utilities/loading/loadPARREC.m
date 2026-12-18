@@ -69,11 +69,24 @@ end
 warning('on','all');
 
 nframes = h3.nphases;                                       % number of reconstructed frames
-timeres = max(h3.tbl(:,h3.tblcols.ttime))/nframes;          % temporal resolution, in ms
-fov = h3.fov;                                               % Field of view in cm
+% temporal resolution (ms): spacing of the trigger times (the first frame is not at 0 ms)
+ttimes = unique(h3.tbl(:,h3.tblcols.ttime));
+if numel(ttimes) > 1
+    timeres = mean(diff(ttimes));
+else
+    timeres = max(h3.tbl(:,h3.tblcols.ttime))/nframes;
+end
 res = round([h3.nrows h3.ncols h3.nslices]);                % number of pixels in row,col,slices
 VENC = max(h3.pevelocity)*10;                               % venc, in mm/s
 pixdim = h3.pixdim;                                         % the reconstructed resolution
+% slice spacing: step between the slice offcentres (ap, fh, rl = columns 20-22), which can differ
+% from the nominal slice thickness in the header (as the image positions of the dicoms)
+[sl, iFirst] = unique(h3.tbl(:,1));
+if numel(sl) > 1
+    offc = h3.tbl(iFirst, 20:22);
+    pixdim(3) = mean(vecnorm(diff(offc, 1, 1), 2, 2));
+end
+fov = pixdim.*res/10;                                       % field of view (cm) along rows, columns, slices (as the dicoms)
 phasedir = h3.prepdir;
 if strcmp(phasedir,'Anterior-Posterior')
     phasedir = 'AP';
